@@ -1095,7 +1095,7 @@ impl App {
                 "Tail: for files saved on disk"
             };
             let (enabled, on) = (doc.path.is_some(), Some(tab.tail));
-            button(ui, icon::ARROW_LINE_DOWN, tail, enabled, on, Command::Tail);
+            button(ui, icon::QUEUE, tail, enabled, on, Command::Tail);
         });
         command
     }

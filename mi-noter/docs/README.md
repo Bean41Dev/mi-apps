@@ -17,7 +17,7 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - After a separator, Word Wrap (an arrow turning back), the same setting as View > Word
     Wrap. Toggles like it (and Aa, W, .* in the find bars) are filled in the hover grey while
     on; the selection blue is kept for choosing one of several (tabs, settings).
-  - Then Tail (an arrow down to a line) follows the end of the file as it
+  - Then Tail (Phosphor's queue icon) follows the end of the file as it
     grows, like `tail -f`: on, it jumps to the end, and every reload (see "Files changed by
     other programs") jumps there again. It's per tab: the button shows pressed only on tabs
     that tail. Greyed out for untitled tabs; not kept in the session.

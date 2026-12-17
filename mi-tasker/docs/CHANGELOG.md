@@ -4,6 +4,8 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ## Unreleased
 
+## 0.2.1 (2026-12-17)
+
 ### Changed
 
 - Text fields, buttons and tabs have small corners again instead of pill shapes.

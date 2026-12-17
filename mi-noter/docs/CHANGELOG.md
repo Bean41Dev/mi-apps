@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.4.0 (2026-12-17)
+
 ### Added
 
 - Find in Files (Ctrl+Shift+F): search a folder (optionally only some file types, and only so

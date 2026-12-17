@@ -1,0 +1,13 @@
+[package]
+name = "mi-noter"
+version = "0.0.0"
+description = "A fast, native text editor for Linux"
+readme = "README.md"
+keywords = ["text-editor", "editor", "linux", "egui"]
+categories = ["gui", "text-editors"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+eframe.workspace = true

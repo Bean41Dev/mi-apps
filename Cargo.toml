@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["mi-kit", "mi-noter", "mi-tasker"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Bean41Dev/mi-apps"
+
+# One version of the egui stack for every app.
+[workspace.dependencies]
+eframe = "0.38.0"
+
+# Full debug info of the egui/wgpu stack made each debug build ~500 MB. Keep line numbers in
+# backtraces for our code, none for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true

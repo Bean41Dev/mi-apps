@@ -1,0 +1,51 @@
+# Releasing
+
+Releases are built and published from your machine; there's no CI and no package registry.
+Each app is released on its own: a fix in one app releases only that app. Changes to
+`mi-kit` ride along with each app's next release.
+
+Users install with the app's `install.sh` (e.g. [`mi-tasker/install.sh`](../mi-tasker/install.sh)),
+which downloads the app's newest release from GitHub into `~/.local/bin` and writes an app
+menu entry, `~/.local/share/applications/<app>.desktop`, whose name matches the window's app id.
+
+## Requirements
+
+- Docker (the daemon running, and your user allowed to use it)
+- [`gh`](https://cli.github.com), logged in with push access to `Bean41Dev/mi-apps`
+
+## Steps
+
+1. Bump `version` in `<app>/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and commit.
+2. Push `main`.
+3. Run `./release.sh <app>`, e.g. `./release.sh mi-tasker`. It:
+   - refuses to run with uncommitted changes or when the tag `<app>-v<version>` already exists;
+   - builds `cargo build --release --locked -p <app>` in a `rust:1-bookworm` container;
+   - packs the binary, licenses and the app's README into
+     `target/dist/<app>/<app>-x86_64-linux.tar.gz` plus a `.sha256` file, and prints the glibc
+     version the binary needs;
+   - asks before it creates and pushes the tag and publishes the GitHub release with both
+     files. The release notes start at the app's previous tag.
+
+Answer "n" at the prompt to only build, e.g. to try `target/dist/<app>/<app>` first.
+
+Never publish a pre-release: `install.sh` would pick it up (see below).
+
+## Why Docker
+
+A binary links against the glibc of the system it was built on, and refuses to start on a
+system with an older one. A rolling-release host would produce a binary that only runs on
+equally new distros. Building on Debian 12 (glibc 2.36) keeps it running on Ubuntu 22.04+,
+Debian 12+, Fedora and Arch. Everything else (Wayland/X11, Vulkan/GL, NVML) is loaded at
+runtime, so the same binary works with or without an NVIDIA GPU.
+
+The container uses `target/docker` for its build and crate cache, so it doesn't disturb the
+normal `target/` builds.
+
+## Contract with install.sh
+
+GitHub's `releases/latest` is per repository, so it may point to another app. `install.sh`
+instead lists `https://api.github.com/repos/Bean41Dev/mi-apps/releases` (newest first, the
+first 100, drafts hidden, pre-releases not) and takes the first tag named `<app>-v*`. It then
+downloads `<app>-x86_64-linux.tar.gz` and its `.sha256` from that release, so every release
+must attach both under exactly those names, and the tarball must hold the binary as `<app>`
+at its top level.

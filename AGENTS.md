@@ -1,0 +1,46 @@
+# Notes for coding assistants
+
+mi-apps is a family of native Linux apps that feel nice, in Rust with egui (eframe 0.38).
+Before working on an app, read its `docs/README.md`: features, code layout, design rules,
+checks and known limitations.
+
+## Workspace
+
+- One Cargo workspace, one `Cargo.lock`, so every app uses the same egui. Shared dependency
+  versions go in `[workspace.dependencies]`; build profiles live only in the root `Cargo.toml`.
+- Each app stays standalone: own name, binary, version, README, `docs/`, `install.sh`,
+  `.desktop` entry and `~/.config/<app>`. `cargo install --path <app>` builds only that app.
+- `mi-kit` holds shared code, but code moves in only when a second app needs it (rule of
+  two). App-specific code stays in the app.
+- Releases are per app: tags `<app>-v<version>`, built and published with
+  `./release.sh <app>`. See [docs/release.md](docs/release.md).
+
+## egui 0.38 API notes
+
+- `App::ui(&mut self, ui, frame)`
+- `egui::Panel::top/left/bottom(..).show(ui, ..)`
+- `Id::new` is deprecated: use `Id::unique` for global ids
+- `ColorImage::pixels()` is a method
+
+## Working on a real desktop
+
+- Never edit system files. Never trigger polkit password prompts (e.g. by toggling or
+  starting system services while testing); user services are fine.
+- Clean up after testing: close any app windows you started, delete screenshots, temp files
+  and test units.
+- You can't click in the UI. For visual checks, temporarily change the defaults so the app opens
+  on the screen you need, let the app capture its own window (`ViewportCommand::Screenshot`,
+  see mi-tasker's docs), then restore the source. Desktop screenshot tools capture whatever
+  window is in front, which may be the user's.
+- Tests must never write the user's real config files.
+
+## After every change
+
+From the workspace root:
+
+```sh
+cargo build && cargo fmt && cargo fmt --check && cargo clippy -q && cargo test -q
+```
+
+No warnings, no clippy findings, all tests passing. Update the app's `docs/README.md` when
+features, layout or design rules change, and keep each README short and user-facing.

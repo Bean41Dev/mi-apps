@@ -10,6 +10,7 @@ use eframe::egui::{
 use ropey::{Rope, RopeSlice};
 
 use crate::doc::{Doc, EditKind, Selection};
+use crate::highlight::{Highlight, Span};
 
 pub struct Style {
     pub font: FontId,
@@ -32,13 +33,15 @@ pub struct View {
     page_lines: usize,
     /// Click count (for double and triple clicks), time and position of the last press.
     clicks: (u32, f64, usize),
+    pub highlight: Highlight,
 }
 
 impl View {
     /// `max_cols`: the widest line, if known (measured when the file was read).
-    pub fn new(max_cols: usize) -> Self {
+    pub fn new(max_cols: usize, highlight: Highlight) -> Self {
         Self {
             max_cols,
+            highlight,
             ..Self::default()
         }
     }
@@ -87,6 +90,11 @@ pub fn show(
             on_event(ui, doc, view, style, &metrics, &event);
         }
     }
+    // Here, not inside the event loop: the find bar and the menus also edit the text.
+    if let Some(at) = doc.take_changed_from() {
+        let line = doc.rope.char_to_line(at.min(doc.len_chars()));
+        view.highlight.invalidate_from(line);
+    }
 
     let n_lines = doc.rope.len_lines();
     let digits = n_lines.to_string().len().max(3);
@@ -116,6 +124,8 @@ pub fn show(
 
             let first = (viewport.min.y / row_h).floor().max(0.0) as usize;
             let end = ((viewport.max.y / row_h).ceil() as usize + 1).min(n_lines);
+            let highlight = &mut view.highlight;
+            highlight.prepare(ui.ctx(), &doc.rope, first..end, visuals.dark_mode);
             let sel = doc.sel.range();
             let head_line = doc.rope.char_to_line(doc.sel.head);
             let text_color = visuals.text_color();
@@ -125,7 +135,10 @@ pub fn show(
                 let y = rect.min.y + line as f32 * row_h;
                 let start = doc.rope.line_to_char(line);
                 let text = line_text(&doc.rope, line);
-                let galley = metrics.layout(ui, text, text_color);
+                let galley = match highlight.spans(line) {
+                    Some(spans) => metrics.layout_spans(ui, text, spans, text_color),
+                    None => metrics.layout(ui, text, text_color),
+                };
                 view.max_cols = view
                     .max_cols
                     .max((galley.size().x / char_w).ceil() as usize);
@@ -232,6 +245,47 @@ impl Metrics {
             .layout_no_wrap(expand_tabs(line, self.tab_width), self.font.clone(), color)
     }
 
+    /// A line in the colours of its syntax `spans`; text between spans gets `color`.
+    fn layout_spans(
+        &self,
+        ui: &Ui,
+        line: RopeSlice,
+        spans: &[Span],
+        color: Color32,
+    ) -> std::sync::Arc<Galley> {
+        let text = line.to_string();
+        let mut job = egui::text::LayoutJob::default();
+        let (mut col, mut piece, mut at) = (0, String::new(), 0);
+        let mut add =
+            |job: &mut egui::text::LayoutJob, range: Range<usize>, span: Option<&Span>| {
+                piece.clear();
+                push_expanded(&mut piece, text[range].chars(), &mut col, self.tab_width);
+                let color = span.map_or(color, |s| s.color);
+                let format = egui::TextFormat {
+                    font_id: self.font.clone(),
+                    color,
+                    italics: span.is_some_and(|s| s.italic),
+                    underline: match span {
+                        Some(s) if s.underline => egui::Stroke::new(1.0, color),
+                        _ => egui::Stroke::NONE,
+                    },
+                    ..Default::default()
+                };
+                job.append(&piece, 0.0, format);
+            };
+        for span in spans {
+            if span.range.start > at {
+                add(&mut job, at..span.range.start, None);
+            }
+            add(&mut job, span.range.clone(), Some(span));
+            at = span.range.end;
+        }
+        if at < text.len() {
+            add(&mut job, at..text.len(), None);
+        }
+        ui.painter().layout_job(job)
+    }
+
     fn layout_str(&self, ui: &Ui, text: &str, color: Color32) -> std::sync::Arc<Galley> {
         ui.painter()
             .layout_no_wrap(text.to_owned(), self.font.clone(), color)
@@ -274,18 +328,27 @@ fn line_text(rope: &Rope, line: usize) -> RopeSlice<'_> {
 // lay out only the visible columns if that matters.
 fn expand_tabs(line: RopeSlice, tab_width: usize) -> String {
     let mut out = String::with_capacity(line.len_bytes());
-    let mut col = 0;
-    for c in line.chars() {
+    push_expanded(&mut out, line.chars(), &mut 0, tab_width);
+    out
+}
+
+/// Appends `chars` with tabs expanded to spaces; `col` is the column `out` ends at.
+fn push_expanded(
+    out: &mut String,
+    chars: impl Iterator<Item = char>,
+    col: &mut usize,
+    tab_width: usize,
+) {
+    for c in chars {
         if c == '\t' {
-            let n = tab_width - col % tab_width;
+            let n = tab_width - *col % tab_width;
             out.extend(std::iter::repeat_n(' ', n));
-            col += n;
+            *col += n;
         } else {
             out.push(c);
-            col += 1;
+            *col += 1;
         }
     }
-    out
 }
 
 /// Position in the tab-expanded line of char `col`.

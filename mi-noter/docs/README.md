@@ -36,9 +36,15 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     Shift+Enter / Shift+F3 previous, both wrap around. Esc closes the bar.
   - Replace replaces the selected match and moves to the next; Replace all is one undo step.
   - The selection (if on one line) becomes the query when the bar opens.
+- **Syntax highlighting** with the grammars built into
+  [syntect](https://docs.rs/syntect) (Sublime Text's: Rust, C/C++, Python, JavaScript, HTML,
+  shell, Markdown, YAML, …). The language is picked from the file extension, then the file
+  name (Makefile), then the first line (`#!/usr/bin/env python3`), again after Save As.
+  Colours: base16-ocean.dark with the dark theme, InspiredGitHub with the light one.
 - **Go to line** (Ctrl+G).
 - **Status bar**: Ln/Col, selection length (and lines), zoom, Read-only, line endings (LF,
-  CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, and a spinner while files are being read.
+  CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, the language, and a spinner while files are
+  being read.
 - **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
   empty tab that's created on save.
 - **Updates**: at start (unless turned off in Settings) mi-noter asks GitHub for a newer
@@ -76,6 +82,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `doc.rs` | `Doc`: rope, path, line ending, BOM, read-only reason, selection, undo/redo groups and the saved state |
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
+| `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
 | `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `decode`/`encode` (BOM, CRLF, UTF-8 check) |
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `settings.rs` | `Settings`: load, parse, save |
@@ -98,6 +105,20 @@ Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the se
     widened as lines are drawn); it doesn't shrink until the file is reopened.
   - All tabs share one widget id, so the keyboard focus stays on the editor when switching
     tabs; each tab keeps its own scroll position.
+- **Syntax highlighting on the lines on screen.** A grammar's state at a line depends on every
+  line above it, so:
+  - a worker thread parses a snapshot of the text from the top and keeps the state every 32
+    lines (a checkpoint), but only up to 2000 lines past the view, so typing near the top of a
+    huge file doesn't keep a core busy parsing to the end;
+  - a visible line is coloured from the nearest checkpoint above it (at most 31 lines to
+    parse first), or from where the last coloured run stopped, and its colours are cached;
+  - an edit (from the editor, the find bar or undo) reports its first changed char
+    (`Doc::take_changed_from`); checkpoints and cached lines from that line down are dropped;
+  - measured on a 1-million-line Rust file (release build): about 0.3 ms per frame scrolling
+    down, 1.4 ms scrolling up, 2.5 ms to recolour after a keystroke; the worker parses about
+    15,000 lines a second;
+  - syntect uses its pure-Rust regex backend: with Oniguruma the parser state can't be sent
+    between threads.
 - **Undo** records each edit as (position, removed text, inserted text) in groups. A document
   is unsaved when the top undo group isn't the one that was on top when it was last saved, so
   undoing back to the saved text clears the ●. Typing never merges into the saved group.
@@ -134,10 +155,17 @@ Marked `shortcut:` in the code:
 - Lines are laid out whole, so a single huge line (minified files) is slow to draw.
 - The file dialog isn't attached to the window (eframe doesn't expose its handle).
 
+Syntax highlighting:
+- Jumping far into a big file shows plain text until the worker has parsed down to it (about
+  15,000 lines a second).
+- Lines longer than 10,000 bytes aren't highlighted (grammars get very slow on them); the
+  lines after them are, from the state before the long line.
+- The language can't be chosen by hand yet, and the colour schemes are fixed.
+
 Also:
 - A file with mixed line endings is saved with the majority ending everywhere (the status bar
   says so).
 - Each launch is its own window; opening a file from the file manager doesn't add a tab to a
   running mi-noter.
-- Not yet (see [TODO.md](TODO.md)): syntax highlighting, find in files, reloading files
-  changed on disk, word wrap, recent files, other encodings.
+- Not yet (see [TODO.md](TODO.md)): find in files, reloading files changed on disk, word wrap,
+  recent files, other encodings.

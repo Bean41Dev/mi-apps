@@ -4,6 +4,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Syntax highlighting for dozens of languages, picked from the file name or first line; the
+  language is shown in the status bar.
+
 ## 0.2.0 (2026-12-17)
 
 ### Added

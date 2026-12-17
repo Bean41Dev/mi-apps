@@ -10,6 +10,8 @@ stays responsive while you edit them.
 - **Editing**: line numbers, current-line highlight, mouse and keyboard selection, clipboard,
   undo/redo (a word at a time), automatic indentation, Tab/Shift+Tab to indent selected
   lines, and input methods for languages like Japanese or Chinese.
+- **Syntax highlighting** for dozens of languages, picked from the file name or its first
+  line (`#!/bin/sh`), in colours that follow the light or dark theme.
 - **Find and replace** (Ctrl+F / Ctrl+H): match case, whole word, regular expressions with
   `$1` groups in replacements, all matches highlighted, replace one or all.
 - **Go to line** (Ctrl+G) and **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0).

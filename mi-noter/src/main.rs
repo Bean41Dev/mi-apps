@@ -2,6 +2,7 @@ mod doc;
 mod editor;
 mod files;
 mod find;
+mod highlight;
 mod portal;
 mod settings;
 
@@ -228,8 +229,11 @@ impl App {
         };
         let tab = Tab {
             id: self.next_id,
+            view: editor::View::new(
+                max_cols,
+                highlight::Highlight::for_file(doc.path.as_deref(), &doc.rope),
+            ),
             doc,
-            view: editor::View::new(max_cols),
             untitled,
             busy: false,
         };
@@ -590,6 +594,8 @@ impl App {
                 ui.label("Opening…");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(self.tab().view.highlight.name().unwrap_or("Plain text"));
+                ui.separator();
                 ui.label(if doc.bom { "UTF-8 BOM" } else { "UTF-8" });
                 ui.separator();
                 if doc.mixed_eol {
@@ -889,6 +895,11 @@ impl eframe::App for App {
             insert_spaces: self.settings.insert_spaces,
         };
         let tab = &mut self.tabs[self.active];
+        // Save As may have given it another kind of file.
+        if tab.view.highlight.path() != tab.doc.path.as_deref() {
+            tab.view.highlight =
+                highlight::Highlight::for_file(tab.doc.path.as_deref(), &tab.doc.rope);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {

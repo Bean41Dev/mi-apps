@@ -14,6 +14,9 @@ eframe.workspace = true
 mi-kit.workspace = true
 zbus.workspace = true
 regex = "1.12"
+# Sublime Text grammars and themes built in. The pure-Rust regex backend: with Oniguruma the
+# parser state can't move between threads, and the highlighter parses on a worker.
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy"] }
 # Without the default `unicode_lines`, only '\n' breaks lines: CRLF is converted on load and
 # save, and a lone '\r' stays an ordinary character.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }

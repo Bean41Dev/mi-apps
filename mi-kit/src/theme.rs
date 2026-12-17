@@ -7,9 +7,12 @@ use eframe::egui;
 use zbus::zvariant::OwnedValue;
 
 /// Gives widgets (text fields, buttons, selectable tabs) the small corners egui had before
-/// 0.38, whose default of 6 points makes text fields look like pills. For both light and dark.
+/// 0.38, whose default of 6 points makes text fields look like pills; menus and windows
+/// (modals) get a little more than widgets, but not egui's 6 either. For both light and dark.
 pub fn small_corners(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(3);
+        style.visuals.window_corner_radius = egui::CornerRadius::same(3);
         let w = &mut style.visuals.widgets;
         for visuals in [
             &mut w.noninteractive,
@@ -163,12 +166,15 @@ mod tests {
         small_corners(&ctx);
         for theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
             ctx.set_theme(theme);
-            let widgets = &ctx.global_style().visuals.widgets;
+            let visuals = &ctx.global_style().visuals;
+            let widgets = &visuals.widgets;
             assert_eq!(
                 widgets.inactive.corner_radius,
                 egui::CornerRadius::same(2),
                 "{theme:?}"
             );
+            assert_eq!(visuals.menu_corner_radius, egui::CornerRadius::same(3));
+            assert_eq!(visuals.window_corner_radius, egui::CornerRadius::same(3));
             assert_eq!(
                 widgets.hovered.corner_radius,
                 egui::CornerRadius::same(2),

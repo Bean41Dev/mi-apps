@@ -4,6 +4,10 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Changed
+
+- Menus and dialogs have small corners, like the buttons, instead of round ones.
+
 ## 0.6.0 (2026-12-17)
 
 ### Added

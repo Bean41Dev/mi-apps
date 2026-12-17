@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.5.0 (2026-12-17)
+
 ### Added
 
 - Drop files anywhere on the window to open them.

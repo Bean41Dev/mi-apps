@@ -6,6 +6,23 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use zbus::zvariant::OwnedValue;
 
+/// Gives widgets (text fields, buttons, selectable tabs) the small corners egui had before
+/// 0.38, whose default of 6 points makes text fields look like pills. For both light and dark.
+pub fn small_corners(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        let w = &mut style.visuals.widgets;
+        for visuals in [
+            &mut w.noninteractive,
+            &mut w.inactive,
+            &mut w.hovered,
+            &mut w.active,
+            &mut w.open,
+        ] {
+            visuals.corner_radius = egui::CornerRadius::same(2);
+        }
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ThemeChoice {
     /// Follow the desktop, live.
@@ -139,6 +156,26 @@ fn theme_from(color_scheme: OwnedValue) -> Option<egui::Theme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_corners_survive_switching_between_light_and_dark() {
+        let ctx = egui::Context::default();
+        small_corners(&ctx);
+        for theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
+            ctx.set_theme(theme);
+            let widgets = &ctx.global_style().visuals.widgets;
+            assert_eq!(
+                widgets.inactive.corner_radius,
+                egui::CornerRadius::same(2),
+                "{theme:?}"
+            );
+            assert_eq!(
+                widgets.hovered.corner_radius,
+                egui::CornerRadius::same(2),
+                "{theme:?}"
+            );
+        }
+    }
 
     #[test]
     fn fixed_theme_ignores_the_desktop_until_system_is_chosen() {

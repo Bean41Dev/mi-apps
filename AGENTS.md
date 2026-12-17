@@ -12,7 +12,8 @@ checks and known limitations.
   `.desktop` entry and `~/.config/<app>`. `cargo install --path <app>` builds only that app.
 - `mi-kit` holds shared code, but code moves in only when a second app needs it (rule of
   two). App-specific code stays in the app. Its modules:
-  - `theme`: System / Light / Dark choice; `follow_system` tracks the desktop via the XDG portal.
+  - `theme`: System / Light / Dark choice; `follow_system` tracks the desktop via the XDG portal;
+    `small_corners` (both apps call it at start) undoes egui 0.38's rounder widgets.
   - `config`: `~/.config/<app>/settings` path, load, save, and `key=value` parsing.
   - `fs`: `write_atomic`, a crash-safe file save that keeps symlinks, hard links and modes.
   - `widgets`: the gear button and the Settings modal frame.

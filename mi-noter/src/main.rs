@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let settings = Settings::load();
+            theme::small_corners(&cc.egui_ctx);
             // Light/Dark apply now; System waits for the portal below (egui's default meanwhile).
             settings.theme.apply(&cc.egui_ctx);
             theme::follow_system(&cc.egui_ctx, Arc::clone(&settings.theme));

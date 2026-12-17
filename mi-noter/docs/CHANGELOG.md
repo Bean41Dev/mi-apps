@@ -12,6 +12,10 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 - Double-clicking the empty space next to the tabs makes a new file.
 - File > Open Recent: the last 10 files opened or saved.
 
+### Changed
+
+- Text fields, buttons and tabs have small corners again instead of pill shapes.
+
 ### Fixed
 
 - Scrolling with the mouse wheel or touchpad no longer jumps back to the cursor on Wayland.

@@ -4,6 +4,8 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ## Unreleased
 
+## 0.2.2 (2026-12-17)
+
 ### Changed
 
 - Menus and dialogs have small corners, like the buttons, instead of round ones.

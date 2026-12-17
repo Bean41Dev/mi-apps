@@ -10,6 +10,7 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
   language is shown in the status bar.
 - A toolbar with New, Open and Save buttons.
 - Double-clicking the empty space next to the tabs makes a new file.
+- File > Open Recent: the last 10 files opened or saved.
 
 ### Fixed
 

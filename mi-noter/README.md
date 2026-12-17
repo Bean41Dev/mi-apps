@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/Bean41Dev/mi-apps/main/mi-noter/ins
 ```
 
 To uninstall, delete `~/.local/bin/mi-noter` and `~/.local/share/applications/mi-noter.desktop`
-(and `~/.config/mi-noter` for the settings).
+(and `~/.config/mi-noter` for the settings, `~/.local/state/mi-noter` for the recent files).
 
 ### From source
 
@@ -43,7 +43,8 @@ cargo install --path mi-noter
 mi-noter file.txt
 ```
 
-Settings are saved to `~/.config/mi-noter/settings`.
+Settings are saved to `~/.config/mi-noter/settings`, the Open Recent list to
+`~/.local/state/mi-noter/recent`.
 
 ## More
 

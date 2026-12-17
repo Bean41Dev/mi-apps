@@ -48,6 +48,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
 - **Status bar**: Ln/Col, selection length (and lines), zoom, Read-only, line endings (LF,
   CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, the language, and a spinner while files are
   being read.
+- **Open Recent** (File menu): the last 10 files opened or saved, newest first, home folder
+  shown as `~`, and Clear Recent. A file that's gone since shows the usual "Couldn't open"
+  message and leaves the list. Kept in `$XDG_STATE_HOME/mi-noter/recent` (normally
+  `~/.local/state`, where XDG puts history), one path per line, written in the background.
 - **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
   empty tab that's created on save.
 - **Updates**: at start (unless turned off in Settings) mi-noter asks GitHub for a newer
@@ -88,6 +92,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
 | `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `decode`/`encode` (BOM, CRLF, UTF-8 check) |
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
+| `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `settings.rs` | `Settings`: load, parse, save |
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
@@ -171,4 +176,4 @@ Also:
 - Each launch is its own window; opening a file from the file manager doesn't add a tab to a
   running mi-noter.
 - Not yet (see [TODO.md](TODO.md)): find in files, reloading files changed on disk, word wrap,
-  recent files, other encodings.
+  other encodings.

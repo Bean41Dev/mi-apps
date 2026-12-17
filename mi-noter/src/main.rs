@@ -4,6 +4,7 @@ mod files;
 mod find;
 mod highlight;
 mod portal;
+mod recent;
 mod settings;
 
 use std::collections::{HashSet, VecDeque};
@@ -51,6 +52,7 @@ fn main() -> eframe::Result {
                 cc.egui_ctx.clone(),
                 settings,
                 updates,
+                recent::Recent::load(),
                 paths,
             )))
         }),
@@ -81,6 +83,9 @@ enum Command {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Open the file at this place in the recent list.
+    OpenRecent(usize),
+    ClearRecent,
 }
 
 const CMD: Modifiers = Modifiers::COMMAND;
@@ -137,6 +142,15 @@ fn editor_id() -> egui::Id {
     egui::Id::unique("editor")
 }
 
+/// A path for a menu: the home folder shortened to `~`.
+fn menu_path(path: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 /// The empty space behind the tabs.
 fn tab_bar_id() -> egui::Id {
     egui::Id::unique("tab_bar")
@@ -147,7 +161,9 @@ fn tab_bar_id() -> egui::Id {
 fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     use egui::{Rect, Shape, Stroke, StrokeKind, pos2, vec2};
     let size = vec2(16.0, 16.0) + 2.0 * ui.spacing().button_padding;
-    let button = egui::Button::new("").min_size(size).frame_when_inactive(false);
+    let button = egui::Button::new("")
+        .min_size(size)
+        .frame_when_inactive(false);
     let response = ui.add_enabled(enabled, button);
     let color = if enabled {
         ui.style().interact(&response).fg_stroke.color
@@ -188,6 +204,7 @@ struct App {
     settings: Settings,
     settings_open: bool,
     updates: Updates,
+    recent: recent::Recent,
     /// Files to open again when restarting into an update.
     reopen: Vec<PathBuf>,
     /// Ctrl+wheel and Ctrl+plus/minus; reset by Ctrl+0, not saved.
@@ -216,7 +233,13 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: egui::Context, settings: Settings, updates: Updates, paths: Vec<PathBuf>) -> Self {
+    fn new(
+        ctx: egui::Context,
+        settings: Settings,
+        updates: Updates,
+        recent: recent::Recent,
+        paths: Vec<PathBuf>,
+    ) -> Self {
         let mut app = Self {
             tabs: Vec::new(),
             active: 0,
@@ -226,6 +249,7 @@ impl App {
             settings,
             settings_open: false,
             updates,
+            recent,
             reopen: Vec::new(),
             zoom: 1.0,
             find: FindBar::default(),
@@ -401,15 +425,21 @@ impl App {
                         Ok(_) | Err(_)
                             if self.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&path)) => {}
                         Ok(loaded) => {
+                            self.recent.add(&path);
                             let max_cols = loaded.max_cols;
                             self.add_tab(Doc::from_loaded(loaded), max_cols);
                         }
                         Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                             self.add_tab(Doc::new(Some(path)), 0);
                         }
-                        Err(e) => self
-                            .errors
-                            .push_back(format!("Couldn't open {}:\n{e}", path.display())),
+                        Err(e) => {
+                            // E.g. a recent file that was deleted or moved since.
+                            if e.kind() == std::io::ErrorKind::NotFound {
+                                self.recent.remove(&path);
+                            }
+                            self.errors
+                                .push_back(format!("Couldn't open {}:\n{e}", path.display()));
+                        }
                     }
                 }
                 Done::Saved {
@@ -422,7 +452,10 @@ impl App {
                     let tab = &mut self.tabs[i];
                     tab.busy = false;
                     match result {
-                        Ok(()) if tab.doc.path.as_ref() == Some(&path) => tab.doc.mark_saved(state),
+                        Ok(()) if tab.doc.path.as_ref() == Some(&path) => {
+                            tab.doc.mark_saved(state);
+                            self.recent.add(&path);
+                        }
                         Ok(()) => {}
                         Err(e) => {
                             self.errors
@@ -519,6 +552,12 @@ impl App {
             Command::ZoomIn => self.zoom *= 1.1,
             Command::ZoomOut => self.zoom /= 1.1,
             Command::ZoomReset => self.zoom = 1.0,
+            Command::OpenRecent(i) => {
+                if let Some(path) = self.recent.paths().get(i).cloned() {
+                    self.open_path(path);
+                }
+            }
+            Command::ClearRecent => self.recent.clear(),
         }
     }
 
@@ -549,6 +588,19 @@ impl App {
             ui.menu_button("File", |ui| {
                 item(ui, "New", "Ctrl+N", Command::New);
                 item(ui, "Open…", "Ctrl+O", Command::Open);
+                ui.menu_button("Open Recent", |ui| {
+                    let paths = self.recent.paths();
+                    if paths.is_empty() {
+                        ui.add_enabled(false, egui::Button::new("No recent files"));
+                    }
+                    for (i, path) in paths.iter().enumerate() {
+                        item(ui, &menu_path(path), "", Command::OpenRecent(i));
+                    }
+                    if !paths.is_empty() {
+                        ui.separator();
+                        item(ui, "Clear Recent", "", Command::ClearRecent);
+                    }
+                });
                 item(ui, "Save", "Ctrl+S", Command::Save);
                 item(ui, "Save As…", "Ctrl+Shift+S", Command::SaveAs);
                 item(ui, "Close", "Ctrl+W", Command::Close);
@@ -1040,7 +1092,12 @@ mod tests {
         };
         // Never checks for updates: tests stay off the network.
         let updates = Updates::new("mi-noter", "0.0.0");
-        (ctx.clone(), App::new(ctx, settings, updates, Vec::new()))
+        // Not loaded: tests never read or write the real recent list.
+        let recent = recent::Recent::default();
+        (
+            ctx.clone(),
+            App::new(ctx, settings, updates, recent, Vec::new()),
+        )
     }
 
     /// Runs the whole app headless, one frame per event list, 50 ms apart.
@@ -1168,6 +1225,11 @@ mod tests {
         );
         let id = app.tab().id;
         assert_eq!(app.tab().doc.rope, "one\ntwo\n");
+        assert_eq!(
+            app.recent.paths(),
+            std::slice::from_ref(&path),
+            "opening adds it to Open Recent"
+        );
 
         app.tab_mut().doc.replace(3..3, "!", EditKind::Typing);
         app.close(id);
@@ -1184,6 +1246,12 @@ mod tests {
         );
         assert!(app.index(id).is_none(), "closed once saved");
         assert_eq!(app.tabs.len(), 1, "a fresh Untitled tab remains");
+
+        // A recent file that's gone since: an error, and it leaves the list.
         std::fs::remove_dir_all(&dir).unwrap();
+        app.run(&ctx, Command::OpenRecent(0));
+        wait(&mut app, &|a| a.loading == 0);
+        assert!(app.recent.paths().is_empty());
+        assert_eq!(app.errors.len(), 1);
     }
 }

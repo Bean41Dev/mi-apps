@@ -13,7 +13,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [ ] Find in files (worker thread, cancellable, streaming results)
 - [ ] File changed on disk (inotify, offer reload)
 - [ ] Word wrap
-- [ ] Recent files
+- [x] Recent files
 - [ ] Other encodings (Latin-1, UTF-16)
 
 ## Phase 3 (pick from)

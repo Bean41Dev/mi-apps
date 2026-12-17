@@ -4,6 +4,12 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Several carets: Ctrl+click adds a caret (or removes one), Ctrl+Shift+click puts a caret on
+  every line down (or up) to the click, in that column. Typing, deleting, Enter, Tab, cut,
+  copy and paste work at all of them; Esc goes back to one.
+
 ### Changed
 
 - Menus and dialogs have small corners, like the buttons, instead of round ones.

@@ -44,6 +44,15 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     stop; with several lines selected Tab/Shift+Tab indent/unindent them. Backspace in
     leading spaces goes back to the previous tab stop.
   - Ctrl+Backspace/Delete delete a word.
+  - Several carets: Ctrl+click adds one (Ctrl+click on a caret removes it; a Ctrl+drag after
+    it selects with that caret). Ctrl+Shift+click puts one on every line from the caret's
+    line to the clicked one, in the clicked column as displayed (tabs line up); a shorter
+    line gets it at its end. Typing, Backspace/Delete, Enter, Tab/Shift+Tab, cut and IME
+    input happen at every caret as one undo step, which brings all the carets back. The
+    arrows, Home/End and word jumps move each caret; carets that meet merge. Copy joins the
+    selections with line breaks; a paste with as many lines as there are carets gives each
+    its own line. Esc, a plain click, Select All, find, replace and Go to line go back to one
+    caret (the main one: the last added, which the view follows).
   - IME: the composition is drawn at the cursor and only becomes text when committed.
   - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is).
   - Word wrap (View > Word Wrap or the toolbar, saved, for all tabs): long lines continue on
@@ -81,7 +90,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     are cut around the first match. Stop cancels; it stops by itself at 100,000 matches.
   - Clicking a line opens the file (or switches to its tab) and selects the match.
 - **Go to line** (Ctrl+G).
-- **Status bar**: Ln/Col, selection length (and lines), zoom, Read-only, line endings (LF,
+- **Status bar**: Ln/Col (of the main caret), how many carets when there are several,
+  selection length (and lines), zoom, Read-only, line endings (LF,
   CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, the language, and a spinner while files are
   being read.
 - **Open Recent** (File menu): the last files opened or saved (20 by default, 0–50 in
@@ -244,6 +254,7 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 
 Marked `shortcut:` in the code:
 - Lines are laid out whole, so a single huge line (minified files) is slow to draw.
+- Typing at several carets is one undo step per keystroke, not per word as with one caret.
 - The file dialog isn't attached to the window (eframe doesn't expose its handle).
 
 Syntax highlighting:

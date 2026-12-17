@@ -18,5 +18,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 
 ## Phase 3 (pick from)
 
-Column / multi-cursor editing, bookmarks, highlight all copies of the selected word, brace
-matching, document map, compare, macros.
+Bookmarks, highlight all copies of the selected word, brace matching, document map, compare,
+macros. Multiple carets: Alt+Shift+drag block selection, Ctrl+D for the next occurrence.
+
+Done: multiple carets (Ctrl+click, Ctrl+Shift+click for a column).

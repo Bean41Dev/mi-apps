@@ -241,17 +241,17 @@ fn select_at(tab: &mut Tab, line: usize, cols: Range<usize>) {
     let start = rope.line_to_char(line);
     let text = rope.line(line);
     let len = text.len_chars() - usize::from(text.chars().last() == Some('\n'));
-    tab.doc.sel = Selection {
+    tab.doc.select(Selection {
         anchor: start + cols.start.min(len),
         head: start + cols.end.min(len),
-    };
+    });
     tab.doc.break_undo_group();
     tab.view.reveal();
 }
 
 /// The cursor to the end of the text, scrolled into view.
 fn to_end(tab: &mut Tab) {
-    tab.doc.sel = Selection::cursor(tab.doc.len_chars());
+    tab.doc.select(Selection::cursor(tab.doc.len_chars()));
     tab.doc.break_undo_group();
     tab.view.reveal();
 }
@@ -1133,6 +1133,10 @@ impl App {
         ui.horizontal(|ui| {
             let (line, col) = editor::line_col(doc);
             ui.label(format!("Ln {line}, Col {col}"));
+            if !doc.others.is_empty() {
+                ui.separator();
+                ui.label(format!("{} carets", doc.others.len() + 1));
+            }
             if !doc.sel.is_empty() {
                 let range = doc.sel.range();
                 let lines =
@@ -1470,10 +1474,10 @@ impl eframe::App for App {
         {
             self.pending_step = None;
             if let Some(m) = find::step(&matches, tab.doc.sel, forward) {
-                tab.doc.sel = Selection {
+                tab.doc.select(Selection {
                     anchor: m.start,
                     head: m.end,
-                };
+                });
                 tab.doc.break_undo_group();
                 tab.view.reveal();
             }
@@ -1632,7 +1636,8 @@ mod tests {
         );
         assert_eq!(notice(&app), None);
 
-        app.tab_mut().doc.replace_selection("x", EditKind::Typing);
+        let doc = &mut app.tab_mut().doc;
+        doc.replace(doc.sel.range(), "x", EditKind::Typing);
         std::fs::write(&path, "three\n").unwrap();
         wait_until(&mut app, |app| notice(app).is_some());
         assert!(matches!(notice(&app), Some(DiskNotice::Changed(_))));

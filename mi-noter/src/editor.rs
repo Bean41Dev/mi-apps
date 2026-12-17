@@ -249,11 +249,12 @@ pub fn show(
             let line_y = |view: &View, line: usize| rect.min.y + view.line_row(line) as f32 * row_h;
             view.highlight
                 .prepare(ui.ctx(), &doc.rope, first..end, visuals.dark_mode);
-            let sel = doc.sel.range();
+            let (sels, main) = all(doc);
             let head_line = doc.rope.char_to_line(doc.sel.head);
             let text_color = visuals.text_color();
             let match_color = visuals.warn_fg_color.gamma_multiply(0.3);
             let mut cursor_rect = None;
+            let mut other_carets = Vec::new();
             for line in first..end {
                 let top = pos2(text_origin.x, line_y(view, line));
                 let start = doc.rope.line_to_char(line);
@@ -295,7 +296,13 @@ pub fn show(
                         .collect()
                 };
 
-                if line == head_line && sel.is_empty() {
+                // The selections that touch this line (they're in text order).
+                let from = sels.partition_point(|s| s.range().end < start);
+                let here = (sels[from..].iter().enumerate())
+                    .map(|(i, s)| (from + i, s))
+                    .take_while(|(_, s)| s.range().start <= line_end);
+                let caret_here = |s: &Selection| (start..=line_end).contains(&s.head);
+                if here.clone().any(|(_, s)| s.is_empty() && caret_here(s)) {
                     let full = Rect::from_min_size(
                         pos2(clip.min.x, top.y),
                         vec2(clip.width(), laid.galley.size().y.max(row_h)),
@@ -308,13 +315,18 @@ pub fn show(
                         painter.rect_filled(r, 2.0, match_color);
                     }
                 }
-                for r in span(&sel) {
-                    painter.rect_filled(r, 0.0, visuals.selection.bg_fill);
+                for (_, s) in here.clone() {
+                    for r in span(&s.range()) {
+                        painter.rect_filled(r, 0.0, visuals.selection.bg_fill);
+                    }
                 }
                 painter.galley(top, laid.galley.clone(), text_color);
-                if line == head_line {
-                    let p = pos_at(doc.sel.head);
-                    cursor_rect = Some(Rect::from_min_size(p, vec2(2.0, row_h)));
+                for (i, s) in here.filter(|(_, s)| caret_here(s)) {
+                    let caret = Rect::from_min_size(pos_at(s.head), vec2(2.0, row_h));
+                    match i == main {
+                        true => cursor_rect = Some(caret),
+                        false => other_carets.push(caret),
+                    }
                 }
             }
 
@@ -334,6 +346,9 @@ pub fn show(
                 ui.scroll_to_rect(margin.with_min_x(margin.min.x - gutter_w - PAD), None);
             }
             if focused {
+                for caret in other_carets {
+                    painter.rect_filled(caret, 0.0, visuals.text_cursor.stroke.color);
+                }
                 if view.preedit.is_empty() {
                     painter.rect_filled(cursor_rect, 0.0, visuals.text_cursor.stroke.color);
                 } else {
@@ -633,14 +648,15 @@ fn on_pointer(
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
-    let (pressed, pos, time, shift) = ui.input(|i| {
+    let (pressed, pos, time, mods) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.interact_pos(),
             i.time,
-            i.modifiers.shift,
+            i.modifiers,
         )
     });
+    let (shift, ctrl) = (mods.shift, mods.command);
     let Some(pos) = pos else { return };
     if pressed && response.contains_pointer() {
         response.request_focus();
@@ -654,18 +670,25 @@ fn on_pointer(
             1
         };
         view.clicks = (count, time, at);
-        doc.sel = match count {
-            1 if shift => Selection {
+        match count {
+            1 if ctrl && shift => {
+                column_carets(doc, at, metrics.tab_width);
+                // Dragging doesn't stretch a column of carets.
+                view.clicks.0 = 0;
+            }
+            // Dragging afterwards selects with the new caret.
+            1 if ctrl => toggle_caret(doc, at),
+            1 if shift => doc.select(Selection {
                 anchor: doc.sel.anchor,
                 head: at,
-            },
-            1 => Selection::cursor(at),
+            }),
+            1 => doc.select(Selection::cursor(at)),
             2 => {
                 let r = word_at(&doc.rope, at);
-                Selection {
+                doc.select(Selection {
                     anchor: r.start,
                     head: r.end,
-                }
+                });
             }
             _ => {
                 let line = doc.rope.char_to_line(at);
@@ -674,16 +697,20 @@ fn on_pointer(
                 } else {
                     doc.len_chars()
                 };
-                Selection {
+                doc.select(Selection {
                     anchor: doc.rope.line_to_char(line),
                     head: end,
-                }
+                });
             }
-        };
+        }
         doc.break_undo_group();
         view.preferred_x = None;
     } else if response.dragged() && view.clicks.0 == 1 {
-        doc.sel.head = metrics.hit(ui, &doc.rope, view, origin, pos);
+        let head = metrics.hit(ui, &doc.rope, view, origin, pos);
+        let main = Selection { head, ..doc.sel };
+        // Carets the selection grows over merge into it.
+        let others = std::mem::take(&mut doc.others);
+        doc.set_carets(main, others);
         if !clip.contains(pos) {
             view.reveal_cursor = true;
             ui.ctx().request_repaint();
@@ -721,9 +748,7 @@ fn on_event(
         Event::Text(text) if editable && text != "\n" && text != "\r" => {
             insert(doc, view, text, EditKind::Typing);
         }
-        Event::Paste(text) if editable => {
-            insert(doc, view, &text.replace("\r\n", "\n"), EditKind::Other)
-        }
+        Event::Paste(text) if editable => paste(doc, view, &text.replace("\r\n", "\n")),
         Event::Copy => copy(ui.ctx(), doc),
         Event::Cut => cut(ui.ctx(), doc),
         Event::Key {
@@ -737,9 +762,7 @@ fn on_event(
             // empty composition: that must not scroll back to the cursor.
             ImeEvent::Preedit { text, .. } if text.is_empty() => view.preedit.clear(),
             ImeEvent::Preedit { text, .. } => {
-                if !doc.sel.is_empty() {
-                    doc.replace_selection("", EditKind::Other);
-                }
+                delete_selections(doc);
                 view.preedit.clone_from(text);
                 view.reveal();
             }
@@ -765,37 +788,174 @@ fn on_event(
     }
 }
 
-fn insert(doc: &mut Doc, view: &mut View, text: &str, kind: EditKind) {
-    doc.replace_selection(text, kind);
+/// Every selection in text order, and which one is the main one.
+fn all(doc: &Doc) -> (Vec<Selection>, usize) {
+    let at = doc
+        .others
+        .partition_point(|s| s.range().start < doc.sel.range().start);
+    let mut sels = doc.others.clone();
+    sels.insert(at, doc.sel);
+    (sels, at)
+}
+
+/// One edit per selection (`f` gets its index in text order), as one undo step; each caret
+/// ends up after its new text. `None` leaves that caret where it is. Deletions that overlap
+/// (Backspace at carets close together) become one.
+fn edit_each(
+    doc: &mut Doc,
+    kind: EditKind,
+    mut f: impl FnMut(&Rope, usize, Selection) -> Option<(Range<usize>, String)>,
+) {
+    let (sels, main) = all(doc);
+    let planned: Vec<_> = (sels.iter().enumerate())
+        .map(|(i, &s)| f(&doc.rope, i, s))
+        .collect();
+    let mut sorted: Vec<_> = planned.iter().flatten().cloned().collect();
+    sorted.sort_by_key(|(r, _)| r.start);
+    let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(sorted.len());
+    for (range, text) in sorted {
+        match edits.last_mut() {
+            Some((last, _)) if range.start < last.end => last.end = last.end.max(range.end),
+            _ => edits.push((range, text)),
+        }
+    }
+    let mut after: Vec<Selection> = (sels.iter().zip(&planned))
+        .map(|(s, planned)| match planned {
+            Some((range, text)) => {
+                Selection::cursor(map_pos(range.start, &edits) + text.chars().count())
+            }
+            None => Selection {
+                anchor: map_pos(s.anchor, &edits),
+                head: map_pos(s.head, &edits),
+            },
+        })
+        .collect();
+    let main = after.remove(main);
+    doc.edit_carets(edits, kind, main, after);
+}
+
+/// Moves every caret to its target (one per selection, in text order), or extends each
+/// selection there.
+fn move_each(doc: &mut Doc, view: &mut View, extend: bool, targets: Vec<usize>) {
+    let (sels, main) = all(doc);
+    let mut moved: Vec<Selection> = (sels.into_iter().zip(targets))
+        .map(|(s, at)| match at {
+            at if extend => Selection {
+                anchor: s.anchor,
+                head: at,
+            },
+            at => Selection::cursor(at),
+        })
+        .collect();
+    let main = moved.remove(main);
+    doc.set_carets(main, moved);
+    doc.break_undo_group();
     view.reveal();
 }
 
+fn insert(doc: &mut Doc, view: &mut View, text: &str, kind: EditKind) {
+    edit_each(doc, kind, |_, _, s| Some((s.range(), text.to_owned())));
+    view.reveal();
+}
+
+/// Pastes `text`, a line at each caret when it has as many lines as there are carets.
+fn paste(doc: &mut Doc, view: &mut View, text: &str) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let carets = doc.others.len() + 1;
+    edit_each(doc, EditKind::Other, |_, i, s| {
+        let piece = if carets > 1 && lines.len() == carets {
+            lines[i]
+        } else {
+            text
+        };
+        Some((s.range(), piece.to_owned()))
+    });
+    view.reveal();
+}
+
+/// Copies the selected text, one line per selection when there are several.
 pub fn copy(ctx: &egui::Context, doc: &Doc) {
-    if !doc.sel.is_empty() {
-        ctx.copy_text(doc.selected_text());
+    let (sels, _) = all(doc);
+    let texts: Vec<String> = (sels.iter())
+        .filter(|s| !s.is_empty())
+        .map(|s| doc.slice(s.range()))
+        .collect();
+    if !texts.is_empty() {
+        ctx.copy_text(texts.join("\n"));
     }
 }
 
 pub fn cut(ctx: &egui::Context, doc: &mut Doc) {
-    if !doc.sel.is_empty() && doc.read_only.is_none() {
+    if doc.read_only.is_none() {
         copy(ctx, doc);
-        doc.replace_selection("", EditKind::Other);
+        delete_selections(doc);
     }
 }
 
+fn delete_selections(doc: &mut Doc) {
+    edit_each(doc, EditKind::Other, |_, _, s| {
+        (!s.is_empty()).then(|| (s.range(), String::new()))
+    });
+}
+
 pub fn select_all(doc: &mut Doc) {
-    doc.sel = Selection {
+    doc.select(Selection {
         anchor: 0,
         head: doc.len_chars(),
-    };
+    });
 }
 
 /// Moves the cursor to the start of `line` (0-based).
 pub fn go_to_line(doc: &mut Doc, view: &mut View, line: usize) {
     let line = line.min(doc.rope.len_lines() - 1);
-    doc.sel = Selection::cursor(doc.rope.line_to_char(line));
+    doc.select(Selection::cursor(doc.rope.line_to_char(line)));
     doc.break_undo_group();
     view.reveal();
+}
+
+/// Ctrl+click: a caret at `at` besides the others, or without the one that's there.
+fn toggle_caret(doc: &mut Doc, at: usize) {
+    let (mut sels, main) = all(doc);
+    let here = sels.iter().position(|s| s.is_empty() && s.head == at);
+    match here {
+        Some(i) if sels.len() > 1 => {
+            sels.remove(i);
+            // The main caret gone: the next one (or the last) takes over.
+            let main = if i < main || (i == main && i == sels.len()) {
+                main - 1
+            } else {
+                main
+            };
+            let main_sel = sels.remove(main);
+            doc.set_carets(main_sel, sels);
+        }
+        _ => {
+            let mut others = std::mem::take(&mut doc.others);
+            others.push(doc.sel);
+            doc.set_carets(Selection::cursor(at), others);
+        }
+    }
+}
+
+/// Ctrl+Shift+click: a caret on every line from the main caret's to `at`'s, in `at`'s column
+/// (as displayed, so tabs line up); on a shorter line at its end.
+fn column_carets(doc: &mut Doc, at: usize, tab_width: usize) {
+    let rope = &doc.rope;
+    let line = rope.char_to_line(at);
+    let col = display_col(
+        line_text(rope, line),
+        at - rope.line_to_char(line),
+        tab_width,
+    );
+    let from = rope.char_to_line(doc.sel.head);
+    let others = (from.min(line)..=from.max(line))
+        .filter(|&l| l != line)
+        .map(|l| {
+            let text = line_text(rope, l);
+            Selection::cursor(rope.line_to_char(l) + char_col(text, col, tab_width))
+        })
+        .collect();
+    doc.set_carets(Selection::cursor(at), others);
 }
 
 /// 1-based line and column of the cursor.
@@ -815,31 +975,34 @@ fn on_key(
 ) {
     let (shift, word) = (mods.shift, mods.command);
     let editable = doc.read_only.is_none();
-    let sel = doc.sel;
-    let head = sel.head;
     let rope = &doc.rope;
-    let target = match key {
-        Key::ArrowLeft if !shift && !sel.is_empty() => Some(sel.range().start),
-        Key::ArrowRight if !shift && !sel.is_empty() => Some(sel.range().end),
-        Key::ArrowLeft if word => Some(word_left(rope, head)),
-        Key::ArrowRight if word => Some(word_right(rope, head)),
-        Key::ArrowLeft => Some(head.saturating_sub(1)),
-        Key::ArrowRight => Some((head + 1).min(rope.len_chars())),
-        Key::Home if word => Some(0),
-        Key::End if word => Some(rope.len_chars()),
-        Key::Home => {
-            let start = rope.line_to_char(rope.char_to_line(head));
-            let indent = start + leading_whitespace(line_text(rope, rope.char_to_line(head)));
-            Some(if head == indent { start } else { indent })
+    // Where a key moves the caret of selection `sel`.
+    let target = |sel: Selection| {
+        let head = sel.head;
+        match key {
+            Key::ArrowLeft if !shift && !sel.is_empty() => sel.range().start,
+            Key::ArrowRight if !shift && !sel.is_empty() => sel.range().end,
+            Key::ArrowLeft if word => word_left(rope, head),
+            Key::ArrowRight if word => word_right(rope, head),
+            Key::ArrowLeft => head.saturating_sub(1),
+            Key::ArrowRight => (head + 1).min(rope.len_chars()),
+            Key::Home if word => 0,
+            Key::End if word => rope.len_chars(),
+            Key::Home => {
+                let line = rope.char_to_line(head);
+                let start = rope.line_to_char(line);
+                let indent = start + leading_whitespace(line_text(rope, line));
+                if head == indent { start } else { indent }
+            }
+            _ => {
+                let line = rope.char_to_line(head);
+                rope.line_to_char(line) + line_text(rope, line).len_chars()
+            }
         }
-        Key::End => {
-            let line = rope.char_to_line(head);
-            Some(rope.line_to_char(line) + line_text(rope, line).len_chars())
-        }
-        _ => None,
     };
-    if let Some(at) = target {
-        move_to(doc, view, at, shift);
+    if matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End) {
+        let targets = all(doc).0.into_iter().map(target).collect();
+        move_each(doc, view, shift, targets);
         return;
     }
     let lines = match key {
@@ -868,53 +1031,48 @@ fn on_key(
             doc.redo();
             view.reveal();
         }
-        Key::Escape => doc.sel = Selection::cursor(head),
+        // Back to one caret, then to no selection.
+        Key::Escape if !doc.others.is_empty() => doc.others.clear(),
+        Key::Escape => doc.sel = Selection::cursor(doc.sel.head),
         _ if !editable => {}
-        Key::Backspace | Key::Delete if !sel.is_empty() => {
-            doc.replace_selection("", EditKind::Other);
-            view.reveal();
-        }
-        Key::Backspace if head > 0 => {
-            let start = if word {
-                word_left(rope, head)
+        Key::Backspace | Key::Delete => {
+            let backspace = key == Key::Backspace;
+            let kind = if all(doc).0.iter().any(|s| !s.is_empty()) {
+                EditKind::Other
             } else {
-                head - backspace_width(rope, head, style)
+                EditKind::Deleting
             };
-            doc.replace(start..head, "", EditKind::Deleting);
-            view.reveal();
-        }
-        Key::Delete if head < rope.len_chars() => {
-            let end = if word {
-                word_right(rope, head)
-            } else {
-                head + 1
-            };
-            doc.replace(head..end, "", EditKind::Deleting);
+            edit_each(doc, kind, |rope, _, s| {
+                let head = s.head;
+                let range = match () {
+                    _ if !s.is_empty() => s.range(),
+                    _ if backspace && head == 0 => return None,
+                    _ if backspace && word => word_left(rope, head)..head,
+                    _ if backspace => head - backspace_width(rope, head, style)..head,
+                    _ if head == rope.len_chars() => return None,
+                    _ if word => head..word_right(rope, head),
+                    _ => head..head + 1,
+                };
+                Some((range, String::new()))
+            });
             view.reveal();
         }
         Key::Enter => {
-            // Carry the indentation over, but not past the cursor.
-            let line = rope.char_to_line(sel.range().start);
-            let start = rope.line_to_char(line);
-            let indent_len =
-                leading_whitespace(line_text(rope, line)).min(sel.range().start - start);
-            let indent = rope.slice(start..start + indent_len).to_string();
             doc.break_undo_group();
-            insert(doc, view, &format!("\n{indent}"), EditKind::Other);
+            // Carry the indentation over, but not past the cursor.
+            edit_each(doc, EditKind::Other, |rope, _, s| {
+                let at = s.range().start;
+                let line = rope.char_to_line(at);
+                let start = rope.line_to_char(line);
+                let indent_len = leading_whitespace(line_text(rope, line)).min(at - start);
+                let indent = rope.slice(start..start + indent_len);
+                Some((s.range(), format!("\n{indent}")))
+            });
+            view.reveal();
         }
         Key::Tab => indent(doc, style, shift),
         _ => {}
     }
-}
-
-fn move_to(doc: &mut Doc, view: &mut View, at: usize, extend: bool) {
-    if extend {
-        doc.sel.head = at;
-    } else {
-        doc.sel = Selection::cursor(at);
-    }
-    doc.break_undo_group();
-    view.reveal();
 }
 
 fn vertical(
@@ -925,26 +1083,36 @@ fn vertical(
     lines: isize,
     extend: bool,
 ) {
-    // Screen rows: through the rows of a wrapped line too.
+    // Screen rows: through the rows of a wrapped line too. The main caret aims for the x it
+    // started from (`preferred_x`), the others for their own.
     let rope = &doc.rope;
     let n_lines = rope.len_lines();
-    let (x, row_in_line) = metrics.pos_of(ui, rope, doc.sel.head);
-    let row = view.line_row(rope.char_to_line(doc.sel.head)) + row_in_line;
-    let target = row
-        .saturating_add_signed(lines)
-        .min(view.total_rows(n_lines) - 1);
-    let at = if target == row && lines < 0 {
-        0
-    } else if target == row {
-        rope.len_chars()
-    } else {
-        let x = *view.preferred_x.get_or_insert(x);
-        let (line, row) = view.row_line(target, n_lines);
-        rope.line_to_char(line) + metrics.col_at(ui, rope, line, row, x)
-    };
-    let x = view.preferred_x;
-    move_to(doc, view, at, extend);
-    view.preferred_x = x;
+    let (sels, main) = all(doc);
+    let mut preferred = view.preferred_x;
+    let moved: Vec<usize> = (sels.iter().enumerate())
+        .map(|(i, s)| {
+            let (x, row_in_line) = metrics.pos_of(ui, rope, s.head);
+            let row = view.line_row(rope.char_to_line(s.head)) + row_in_line;
+            let target = row
+                .saturating_add_signed(lines)
+                .min(view.total_rows(n_lines) - 1);
+            if target == row && lines < 0 {
+                0
+            } else if target == row {
+                rope.len_chars()
+            } else {
+                let x = if i == main {
+                    *preferred.get_or_insert(x)
+                } else {
+                    x
+                };
+                let (line, row) = view.row_line(target, n_lines);
+                rope.line_to_char(line) + metrics.col_at(ui, rope, line, row, x)
+            }
+        })
+        .collect();
+    move_each(doc, view, extend, moved);
+    view.preferred_x = preferred;
 }
 
 /// Backspace in leading spaces goes back to the previous tab stop when indenting with spaces.
@@ -959,38 +1127,48 @@ fn backspace_width(rope: &Rope, head: usize, style: &Style) -> usize {
     }
 }
 
-/// Tab: indent at the cursor, or every selected line when the selection spans lines.
-/// Shift+Tab: unindent the selected lines.
+/// Tab / Shift+Tab. Selections within a line get spaces (or a tab) up to the next stop; once
+/// one spans lines, or with Shift, the lines of all selections are indented or outdented.
 fn indent(doc: &mut Doc, style: &Style, outdent: bool) {
     let rope = &doc.rope;
-    let range = doc.sel.range();
-    let first = rope.char_to_line(range.start);
-    let mut last = rope.char_to_line(range.end);
-    // A selection ending at the start of a line doesn't include that line.
-    if last > first && range.end == rope.line_to_char(last) {
-        last -= 1;
-    }
+    let (sels, main) = all(doc);
+    let lines = |s: &Selection| {
+        let range = s.range();
+        let first = rope.char_to_line(range.start);
+        let last = rope.char_to_line(range.end);
+        // A selection ending at the start of a line doesn't include that line.
+        if last > first && range.end == rope.line_to_char(last) {
+            first..=last - 1
+        } else {
+            first..=last
+        }
+    };
     let unit = if style.insert_spaces {
         " ".repeat(style.tab_width)
     } else {
         "\t".to_owned()
     };
-    if !outdent && first == last {
-        let line_start = rope.line_to_char(first);
-        let col = display_col(
-            line_text(rope, first),
-            range.start - line_start,
-            style.tab_width,
-        );
-        let text = if style.insert_spaces {
-            " ".repeat(style.tab_width - col % style.tab_width)
-        } else {
-            unit
-        };
-        doc.replace_selection(&text, EditKind::Other);
+    if !outdent && sels.iter().all(|s| lines(s).count() == 1) {
+        edit_each(doc, EditKind::Other, |rope, _, s| {
+            let at = s.range().start;
+            let line = rope.char_to_line(at);
+            let col = display_col(
+                line_text(rope, line),
+                at - rope.line_to_char(line),
+                style.tab_width,
+            );
+            let text = if style.insert_spaces {
+                " ".repeat(style.tab_width - col % style.tab_width)
+            } else {
+                unit.clone()
+            };
+            Some((s.range(), text))
+        });
         return;
     }
-    let edits: Vec<(Range<usize>, String)> = (first..=last)
+    let mut all_lines: Vec<usize> = sels.iter().flat_map(lines).collect();
+    all_lines.dedup();
+    let edits: Vec<(Range<usize>, String)> = (all_lines.into_iter())
         .filter_map(|line| {
             let start = rope.line_to_char(line);
             let text = line_text(rope, line);
@@ -1009,12 +1187,14 @@ fn indent(doc: &mut Doc, style: &Style, outdent: bool) {
             }
         })
         .collect();
-    let map = |p: usize| map_pos(p, &edits);
-    let after = Selection {
-        anchor: map(doc.sel.anchor),
-        head: map(doc.sel.head),
-    };
-    doc.edit(edits, EditKind::Other, after);
+    let mut after: Vec<Selection> = (sels.iter())
+        .map(|s| Selection {
+            anchor: map_pos(s.anchor, &edits),
+            head: map_pos(s.head, &edits),
+        })
+        .collect();
+    let main = after.remove(main);
+    doc.edit_carets(edits, EditKind::Other, main, after);
 }
 
 /// Where position `p` ends up after `edits` (sorted, non-overlapping); a position inside a
@@ -1495,6 +1675,114 @@ mod tests {
         let starts = &h.view.wrap.as_ref().unwrap().starts;
         assert_eq!(starts[1], breaks.len() + 2);
         assert_eq!(starts.len(), 3);
+    }
+
+    #[test]
+    fn several_carets_type_delete_move_copy_paste_and_undo_together() {
+        let (none, ctrl) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+        let mut h = Harness::new();
+        h.frame(vec![text("one\ntwo\nthree")]);
+        let others = vec![Selection::cursor(4), Selection::cursor(8)];
+        h.doc.set_carets(Selection::cursor(0), others);
+
+        h.frame(vec![text("> ")]);
+        assert_eq!(h.text(), "> one\n> two\n> three");
+        h.frame(vec![key(Key::Backspace, none)]);
+        assert_eq!(h.text(), ">one\n>two\n>three");
+        h.frame(vec![key(Key::End, none), text("!")]);
+        assert_eq!(
+            h.text(),
+            ">one!\n>two!\n>three!",
+            "each caret to its own line end"
+        );
+        h.frame(vec![key(Key::Z, ctrl)]);
+        assert_eq!(h.text(), ">one\n>two\n>three");
+        assert_eq!(h.doc.others.len(), 2, "undo brings the carets back too");
+
+        // Copy joins the selections with line breaks; a paste with as many lines as carets
+        // gives each caret its own line.
+        let out = h.frame(vec![key(Key::Home, egui::Modifiers::SHIFT), Event::Copy]);
+        let copied = egui::OutputCommand::CopyText(">one\n>two\n>three".into());
+        assert!(out.platform_output.commands.contains(&copied));
+        h.frame(vec![Event::Paste("a\nb\nc".into())]);
+        assert_eq!(h.text(), "a\nb\nc");
+        h.frame(vec![Event::Paste("x".into())]);
+        assert_eq!(
+            h.text(),
+            "ax\nbx\ncx",
+            "otherwise each caret gets all of it"
+        );
+
+        // Up moves every caret; two that meet become one (at the start of the text).
+        h.frame(vec![key(Key::ArrowUp, none), key(Key::ArrowUp, none)]);
+        assert_eq!(h.doc.sel, Selection::cursor(0));
+        assert_eq!(h.doc.others, [Selection::cursor(2)]);
+        h.frame(vec![key(Key::Escape, none)]);
+        assert!(h.doc.others.is_empty(), "Esc goes back to one caret");
+    }
+
+    #[test]
+    fn ctrl_click_adds_and_removes_carets_and_ctrl_shift_click_makes_a_column() {
+        let mut h = Harness::new();
+        h.frame(vec![text("alpha\nb\ngamma")]);
+        let font = style(true).font;
+        let (row_h, char_w) = h
+            .ctx
+            .fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, ' ')));
+        // Where the text starts: after the gutter (3 digits and a half on each side) and PAD.
+        let x0 = 4.5 * char_w + PAD;
+        let at = |line: usize, col: usize| {
+            pos2(
+                x0 + (col as f32 + 0.2) * char_w,
+                row_h * (line as f32 + 0.5),
+            )
+        };
+        let click = |h: &mut Harness, mods, pos| {
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: mods,
+            };
+            h.frame(vec![
+                Event::ModifiersChanged(mods),
+                Event::PointerMoved(pos),
+            ]);
+            h.frame(vec![press(true)]);
+            h.frame(vec![press(false)]);
+            h.frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        };
+        let ctrl = egui::Modifiers::COMMAND;
+
+        click(&mut h, egui::Modifiers::NONE, at(0, 2));
+        assert_eq!(h.doc.sel, Selection::cursor(2));
+        click(&mut h, ctrl, at(2, 3));
+        assert_eq!(
+            h.doc.sel,
+            Selection::cursor(11),
+            "the new caret is the main one"
+        );
+        assert_eq!(h.doc.others, [Selection::cursor(2)]);
+        click(&mut h, ctrl, at(2, 3));
+        assert_eq!(
+            h.doc.sel,
+            Selection::cursor(2),
+            "Ctrl+click on a caret removes it"
+        );
+        assert!(h.doc.others.is_empty());
+
+        // From the caret's line (1) to line 3, all in column 4; "b" is too short.
+        click(&mut h, ctrl | egui::Modifiers::SHIFT, at(2, 4));
+        assert_eq!(h.doc.sel, Selection::cursor(12));
+        assert_eq!(h.doc.others, [Selection::cursor(4), Selection::cursor(7)]);
+        h.frame(vec![text("X")]);
+        assert_eq!(h.text(), "alphXa\nbX\ngammXa");
+
+        click(&mut h, egui::Modifiers::NONE, at(0, 0));
+        assert!(
+            h.doc.others.is_empty(),
+            "a plain click goes back to one caret"
+        );
     }
 
     #[test]

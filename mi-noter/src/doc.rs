@@ -80,12 +80,15 @@ struct Edit {
     inserted: String,
 }
 
+/// The main selection and the extra carets.
+type Carets = (Selection, Vec<Selection>);
+
 struct Group {
     id: u64,
     kind: EditKind,
     edits: Vec<Edit>,
-    before: Selection,
-    after: Selection,
+    before: Carets,
+    after: Carets,
 }
 
 pub struct Doc {
@@ -95,7 +98,11 @@ pub struct Doc {
     pub mixed_eol: bool,
     pub bom: bool,
     pub read_only: Option<String>,
+    /// The main selection: the one the view follows, find and the status bar use.
     pub sel: Selection,
+    /// Extra carets (Ctrl+click), in text order, apart from each other and from `sel`; see
+    /// `set_carets`. An edit through `edit` (one selection after it) drops them.
+    pub others: Vec<Selection>,
     /// Bumped on every change to the text; caches compare against it.
     pub version: u64,
     undo: Vec<Group>,
@@ -121,6 +128,7 @@ impl Doc {
             bom: false,
             read_only: None,
             sel: Selection::default(),
+            others: Vec::new(),
             version: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -206,24 +214,83 @@ impl Doc {
         self.edit(vec![(range, text.to_owned())], kind, Selection::cursor(end));
     }
 
-    pub fn replace_selection(&mut self, text: &str, kind: EditKind) {
-        self.replace(self.sel.range(), text, kind);
+    /// One selection, without extra carets.
+    pub fn select(&mut self, sel: Selection) {
+        self.sel = sel;
+        self.others.clear();
+    }
+
+    /// Sets the main selection and the extra carets, in text order; ones that overlap or meet
+    /// merge (into the main one if it's among them).
+    pub fn set_carets(&mut self, main: Selection, others: Vec<Selection>) {
+        let mut all: Vec<(Selection, bool)> = others.into_iter().map(|s| (s, false)).collect();
+        all.push((main, true));
+        all.sort_by_key(|(s, _)| (s.range().start, s.range().end));
+        let mut merged: Vec<(Selection, bool)> = Vec::with_capacity(all.len());
+        for (s, is_main) in all {
+            if let Some((last, last_main)) = merged.last_mut() {
+                let (a, b) = (last.range(), s.range());
+                let meet = b.start < a.end
+                    || b.start == a.start
+                    || (b.start == a.end && (a.is_empty() || b.is_empty()));
+                if meet {
+                    let (start, end) = (a.start, a.end.max(b.end));
+                    // Keeps the direction of the main one, else of the first.
+                    let forward = if is_main {
+                        s.anchor <= s.head
+                    } else {
+                        last.anchor <= last.head
+                    };
+                    *last = match forward {
+                        true => Selection {
+                            anchor: start,
+                            head: end,
+                        },
+                        false => Selection {
+                            anchor: end,
+                            head: start,
+                        },
+                    };
+                    *last_main |= is_main;
+                    continue;
+                }
+            }
+            merged.push((s, is_main));
+        }
+        let main = merged
+            .iter()
+            .position(|(_, m)| *m)
+            .expect("the main one is kept");
+        self.sel = merged[main].0;
+        self.others = merged
+            .into_iter()
+            .filter(|(_, m)| !m)
+            .map(|(s, _)| s)
+            .collect();
     }
 
     /// Applies several replacements as one undo step. `edits` are sorted by position and
     /// don't overlap; ranges refer to the text before any of them. `after` is the selection
-    /// to leave behind.
-    pub fn edit(
+    /// to leave behind (no extra carets).
+    pub fn edit(&mut self, edits: Vec<(Range<usize>, String)>, kind: EditKind, after: Selection) {
+        self.edit_carets(edits, kind, after, Vec::new());
+    }
+
+    /// `edit`, leaving `after` and the extra carets `others` behind.
+    // shortcut: typing at several carets is one undo step per keystroke (only single edits
+    // merge into a run); group them like single-caret typing if that gets in the way.
+    pub fn edit_carets(
         &mut self,
         mut edits: Vec<(Range<usize>, String)>,
         kind: EditKind,
         after: Selection,
+        others: Vec<Selection>,
     ) {
         edits.retain(|(range, text)| !range.is_empty() || !text.is_empty());
         if edits.is_empty() {
             return;
         }
-        let before = self.sel;
+        let before = (self.sel, std::mem::take(&mut self.others));
         // Last first, so earlier positions stay valid.
         let mut applied: Vec<Edit> = edits
             .into_iter()
@@ -240,7 +307,8 @@ impl Doc {
                 }
             })
             .collect();
-        self.sel = after;
+        self.set_carets(after, others);
+        let after = (self.sel, self.others.clone());
         self.redo.clear();
 
         if let Some(top) = self.undo.last_mut()
@@ -272,7 +340,7 @@ impl Doc {
             self.rope.insert(e.at, &e.removed);
             self.changed(e.at, e.at + e.removed.chars().count());
         }
-        self.sel = group.before;
+        (self.sel, self.others) = group.before.clone();
         self.redo.push(group);
         true
     }
@@ -286,7 +354,7 @@ impl Doc {
             self.rope.insert(e.at, &e.inserted);
             self.changed(e.at, e.at + e.inserted.chars().count());
         }
-        self.sel = group.after;
+        (self.sel, self.others) = group.after.clone();
         self.undo.push(group);
         true
     }
@@ -389,7 +457,7 @@ mod tests {
 
     fn type_text(d: &mut Doc, text: &str) {
         for c in text.chars() {
-            d.replace_selection(&c.to_string(), EditKind::Typing);
+            d.replace(d.sel.range(), &c.to_string(), EditKind::Typing);
         }
     }
 
@@ -474,6 +542,31 @@ mod tests {
         assert_eq!(d.rope, "abcd");
         d.undo();
         assert_eq!(d.rope, "ab");
+    }
+
+    #[test]
+    fn carets_that_overlap_or_meet_merge() {
+        let mut d = Doc::new(None);
+        d.rope = Rope::from_str("0123456789");
+        let others = vec![
+            Selection { anchor: 2, head: 5 },
+            Selection::cursor(8),
+            Selection::cursor(8),
+            Selection { anchor: 9, head: 7 },
+        ];
+        d.set_carets(Selection::cursor(5), others);
+        assert_eq!(
+            d.sel,
+            Selection { anchor: 2, head: 5 },
+            "the caret at the selection's end merged into it, which is now the main one"
+        );
+        assert_eq!(
+            d.others,
+            [Selection { anchor: 9, head: 7 }],
+            "carets inside a selection merge into it, keeping its direction"
+        );
+        d.select(Selection::cursor(1));
+        assert!(d.others.is_empty());
     }
 
     #[test]

@@ -25,6 +25,8 @@ stays responsive while you edit them.
   results stream in grouped by file, and a click opens the file at the match.
 - **Go to line** (Ctrl+G), **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0) and **word wrap**
   (View menu).
+- **Several carets**: Ctrl+click adds one, Ctrl+Shift+click puts one on each line down (or
+  up) to the click; typing and deleting happen at all of them, Esc goes back to one.
 - **Keeps your files as they were**: LF or CRLF line endings and a UTF-8 byte order mark are
   kept on save, permissions and symlinks too. Files that aren't UTF-8 open read-only rather
   than being changed.

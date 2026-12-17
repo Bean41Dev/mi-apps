@@ -81,7 +81,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   a tool that replaces the file instead of writing into it is noticed too, and it works on
   network drives where inotify doesn't. Our own saves record the new stamp and never count.
   - No unsaved changes: the tab reloads quietly. The reload is one undo step (Ctrl+Z gets
-    the old text back) and the cursor stays where it was.
+    the old text back) that replaces only the part that differs, so a growing log costs
+    just its new lines and the cursor stays on the same text.
   - Unsaved changes: a bar above the text offers Reload (Ctrl+Z brings the changes back) or
     Keep mine (not asked again for that version; saving overwrites it).
   - Deleted or moved: Close, or Keep, which marks the tab unsaved so Save writes it back.

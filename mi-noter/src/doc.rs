@@ -143,14 +143,20 @@ impl Doc {
     }
 
     /// Takes the file's text as it is on disk now. One undo step, so Ctrl+Z gets the previous
-    /// text back (and then counts as unsaved); the cursor stays where it was as far as it can.
+    /// text back (and then counts as unsaved). Only the part that differs is replaced: a
+    /// growing log adds just its new lines (and keeps its undo step small), and the cursor
+    /// stays on the same text.
     pub fn reload(&mut self, loaded: Loaded) {
-        if self.rope != loaded.text.as_str() {
-            let cursor = Selection::cursor(self.sel.head.min(loaded.text.chars().count()));
+        if let Some((range, insert)) = changed_part(&self.rope, &loaded.text) {
+            let (removed, inserted) = (range.end - range.start, insert.chars().count());
+            let head = match self.sel.head {
+                head if head > range.end => head - removed + inserted,
+                head => head.min(range.start + inserted),
+            };
             self.edit(
-                vec![(0..self.len_chars(), loaded.text)],
+                vec![(range, insert)],
                 EditKind::Other,
-                cursor,
+                Selection::cursor(head),
             );
         }
         self.eol = loaded.eol;
@@ -338,6 +344,32 @@ fn continues(top: &Group, kind: EditKind, next: &Edit) -> bool {
     }
 }
 
+/// The chars of `rope` that differ from `text` and what replaces them, or None when they're
+/// the same: everything but the longest common start and end.
+fn changed_part(rope: &Rope, text: &str) -> Option<(Range<usize>, String)> {
+    let new = text.as_bytes();
+    let (old_len, new_len) = (rope.len_bytes(), new.len());
+    let mut start = rope.bytes().zip(new).take_while(|(a, b)| a == *b).count();
+    if start == old_len && start == new_len {
+        return None;
+    }
+    // Equal bytes before a char boundary in `text` end on one in the rope too.
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = 0;
+    let mut old = rope.bytes_at(old_len);
+    while end < (old_len - start).min(new_len - start) && old.prev() == Some(new[new_len - 1 - end])
+    {
+        end += 1;
+    }
+    while !text.is_char_boundary(new_len - end) {
+        end -= 1;
+    }
+    let range = rope.byte_to_char(start)..rope.byte_to_char(old_len - end);
+    Some((range, text[start..new_len - end].to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +407,34 @@ mod tests {
         same.reload(crate::files::decode("/x".into(), b"a\n".to_vec()));
         assert!(!same.undo(), "the same text: nothing to undo");
         assert!(!same.is_dirty());
+    }
+
+    #[test]
+    fn reloading_replaces_only_what_differs() {
+        let reload = |old: &str, new: &str, cursor: usize| {
+            let mut d = doc(old);
+            d.sel = Selection::cursor(cursor);
+            d.reload(crate::files::decode("/x".into(), new.into()));
+            assert_eq!(d.rope, new);
+            let edit = &d.undo.last().unwrap().edits[0];
+            let changed = (edit.removed.clone(), edit.inserted.clone());
+            (changed, d.sel.head)
+        };
+        // A growing log: only the new line, however long the file.
+        let log = "line\n".repeat(10_000);
+        let ((removed, inserted), _) = reload(&log, &format!("{log}new\n"), 0);
+        assert_eq!((removed.as_str(), inserted.as_str()), ("", "new\n"));
+        // A change in the middle; the cursor after it stays on the same text ("é" is one char).
+        let ((removed, inserted), head) = reload("aé1é\nend", "aé22é\nend", 5);
+        assert_eq!((removed.as_str(), inserted.as_str()), ("1", "22"));
+        assert_eq!(head, 6, "still just before \"end\"");
+        // Multi-byte chars sharing their first bytes: the change covers whole chars.
+        let ((removed, inserted), _) = reload("xé", "xè", 0);
+        assert_eq!((removed.as_str(), inserted.as_str()), ("é", "è"));
+        // A rotated log, shorter than before.
+        let ((removed, inserted), head) = reload("old\nlines\n", "new\n", 10);
+        assert_eq!((removed.as_str(), inserted.as_str()), ("old\nlines", "new"));
+        assert_eq!(head, 4, "still at the end");
     }
 
     #[test]

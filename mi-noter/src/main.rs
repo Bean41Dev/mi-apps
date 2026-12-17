@@ -6,6 +6,7 @@ mod highlight;
 mod portal;
 mod recent;
 mod search;
+mod session;
 mod settings;
 
 use std::collections::{HashSet, VecDeque};
@@ -57,6 +58,7 @@ fn main() -> eframe::Result {
                 settings,
                 updates,
                 recent,
+                session::load(),
                 paths,
             )))
         }),
@@ -317,8 +319,17 @@ struct App {
     loading: usize,
     /// Files named on the command line: open an empty document if they don't exist yet.
     create_missing: HashSet<PathBuf>,
-    /// Files being opened from Find in Files results: they don't go into Open Recent.
-    from_search: HashSet<PathBuf>,
+    /// Files being opened from Find in Files results or restored from the last session: they
+    /// don't go into Open Recent.
+    skip_recent: HashSet<PathBuf>,
+    /// The last session's files still to open, one after another so the tabs keep their order.
+    restore: VecDeque<PathBuf>,
+    /// The session file being opened now (a missing one is skipped quietly).
+    restoring: Option<PathBuf>,
+    /// The tab to make active once the session is restored.
+    restore_active: Option<PathBuf>,
+    /// The open files when quitting started: the quit closes the tabs one by one.
+    quit_session: Option<session::Session>,
     window_title: String,
 }
 
@@ -328,6 +339,7 @@ impl App {
         settings: Settings,
         updates: Updates,
         recent: recent::Recent,
+        session: session::Session,
         paths: Vec<PathBuf>,
     ) -> Self {
         let mut app = Self {
@@ -355,15 +367,64 @@ impl App {
             path_box: None,
             loading: 0,
             create_missing: HashSet::new(),
-            from_search: HashSet::new(),
+            skip_recent: HashSet::new(),
+            restore: VecDeque::new(),
+            restoring: None,
+            restore_active: None,
+            quit_session: None,
             window_title: String::new(),
         };
         app.add_tab(Doc::new(None), 0);
+        // Started with files ("Open with", the command line): just those, in a window of their
+        // own. Otherwise the files open when mi-noter last quit.
+        if paths.is_empty() {
+            app.restore = session.paths.into();
+            app.restore_active = session.active;
+            app.next_restore();
+        }
         for path in paths {
             app.create_missing.insert(path.clone());
             app.open_path(path);
         }
         app
+    }
+
+    /// Opens the next file of the last session, or, when they're all done, activates the tab
+    /// that was active.
+    fn next_restore(&mut self) {
+        while let Some(path) = self.restore.pop_front() {
+            if self.index_of_path(&path).is_none() {
+                self.restoring = Some(path.clone());
+                self.skip_recent.insert(path.clone());
+                self.open_path(path);
+                return;
+            }
+        }
+        if let Some(i) = self
+            .restore_active
+            .take()
+            .and_then(|p| self.index_of_path(&p))
+        {
+            self.active = i;
+        }
+    }
+
+    fn index_of_path(&self, path: &std::path::Path) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.doc.path.as_deref() == Some(path))
+    }
+
+    /// The files open now, for the next start.
+    fn session(&self) -> session::Session {
+        session::Session {
+            paths: self
+                .tabs
+                .iter()
+                .filter_map(|t| t.doc.path.clone())
+                .collect(),
+            active: self.tab().doc.path.clone(),
+        }
     }
 
     fn tab(&self) -> &Tab {
@@ -421,7 +482,7 @@ impl App {
             }
             None => {
                 self.pending_select = Some((path.clone(), line, cols));
-                self.from_search.insert(path.clone());
+                self.skip_recent.insert(path.clone());
                 self.open_path(path);
             }
         }
@@ -471,6 +532,7 @@ impl App {
     fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.quit_session = None;
         self.updates.cancel_restart();
     }
 
@@ -533,13 +595,15 @@ impl App {
                 Done::Loaded { path, result } => {
                     self.loading -= 1;
                     let create = self.create_missing.remove(&path);
-                    let from_search = self.from_search.remove(&path);
+                    let skip_recent = self.skip_recent.remove(&path);
+                    let restored = self.restoring.take_if(|p| *p == path).is_some();
                     match result {
                         Ok(_) | Err(_)
                             if self.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&path)) => {}
                         Ok(loaded) => {
-                            // Browsing search results isn't choosing files to come back to.
-                            if !from_search {
+                            // Browsing search results isn't choosing files to come back to,
+                            // and restored files were added when first opened.
+                            if !skip_recent {
                                 self.recent.add(&path);
                             }
                             let max_cols = loaded.max_cols;
@@ -553,6 +617,8 @@ impl App {
                         Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                             self.add_tab(Doc::new(Some(path)), 0);
                         }
+                        // A file of the last session that's gone or unreadable: skipped.
+                        Err(_) if restored => {}
                         Err(e) => {
                             // E.g. a recent file that was deleted or moved since.
                             if e.kind() == std::io::ErrorKind::NotFound {
@@ -561,6 +627,9 @@ impl App {
                             self.errors
                                 .push_back(format!("Couldn't open {}:\n{e}", path.display()));
                         }
+                    }
+                    if restored {
+                        self.next_restore();
                     }
                 }
                 Done::Saved {
@@ -1072,6 +1141,8 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        let session = self.quit_session.take().unwrap_or_else(|| self.session());
+        session::save(&session);
         self.updates.restart_on_exit(&self.reopen);
     }
 
@@ -1083,6 +1154,7 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.quitting = true;
+            self.quit_session = Some(self.session());
             self.closing = self.tabs.iter().map(|t| t.id).collect();
         }
         self.finished_jobs();
@@ -1239,6 +1311,11 @@ mod tests {
     use mi_kit::theme::Theme;
 
     fn app() -> (egui::Context, App) {
+        app_with(session::Session::default(), Vec::new())
+    }
+
+    /// `session` stands for the last session's file; `paths` for files on the command line.
+    fn app_with(session: session::Session, paths: Vec<PathBuf>) -> (egui::Context, App) {
         let ctx = egui::Context::default();
         // Built directly: `Settings::load` would read the real config file.
         let settings = Settings {
@@ -1256,8 +1333,67 @@ mod tests {
         recent.set_limit(20);
         (
             ctx.clone(),
-            App::new(ctx, settings, updates, recent, Vec::new()),
+            App::new(ctx, settings, updates, recent, session, paths),
         )
+    }
+
+    /// Lets the background loads finish.
+    fn wait_for_loads(app: &mut App) {
+        for _ in 0..500 {
+            app.finished_jobs();
+            if app.loading == 0 && app.restore.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("files didn't load");
+    }
+
+    #[test]
+    fn restores_the_last_session_in_order_skipping_missing_files() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [a, b, c] = ["a.txt", "b.txt", "c.txt"].map(|n| dir.join(n));
+        for path in [&a, &b, &c] {
+            std::fs::write(path, "x").unwrap();
+        }
+        let last = session::Session {
+            paths: vec![c.clone(), dir.join("gone.txt"), a.clone(), b.clone()],
+            active: Some(a.clone()),
+        };
+
+        let (_, mut app) = app_with(last, Vec::new());
+        wait_for_loads(&mut app);
+        let titles: Vec<_> = app.tabs.iter().map(Tab::title).collect();
+        assert_eq!(
+            titles,
+            ["c.txt", "a.txt", "b.txt"],
+            "in order, the gone file skipped"
+        );
+        assert_eq!(app.tab().title(), "a.txt", "the active tab again");
+        assert!(app.errors.is_empty(), "a gone file isn't an error");
+        assert!(
+            app.recent.paths().is_empty(),
+            "restoring doesn't reshuffle Open Recent"
+        );
+        assert_eq!(
+            app.session(),
+            session::Session {
+                paths: vec![c.clone(), a.clone(), b.clone()],
+                active: Some(a.clone()),
+            },
+            "what gets saved on quit"
+        );
+
+        let last = session::Session {
+            paths: vec![a, c],
+            active: None,
+        };
+        let (_, mut app) = app_with(last, vec![b]);
+        wait_for_loads(&mut app);
+        let titles: Vec<_> = app.tabs.iter().map(Tab::title).collect();
+        assert_eq!(titles, ["b.txt"], "started with a file: only that file");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Runs the whole app headless, one frame per event list, 50 ms apart.

@@ -7,7 +7,7 @@ stays responsive while you edit them.
 
 - **Tabs**: open several files; a ● marks unsaved changes, and closing or quitting asks
   before anything is lost. A toolbar for New, Open and Save; double-click next to the tabs
-  for a new file.
+  for a new file. The files you had open come back the next time you start mi-noter.
 - **Editing**: line numbers, current-line highlight, mouse and keyboard selection, clipboard,
   undo/redo (a word at a time), automatic indentation, Tab/Shift+Tab to indent selected
   lines, and input methods for languages like Japanese or Chinese.
@@ -33,7 +33,8 @@ curl -fsSL https://raw.githubusercontent.com/Bean41Dev/mi-apps/main/mi-noter/ins
 ```
 
 To uninstall, delete `~/.local/bin/mi-noter` and `~/.local/share/applications/mi-noter.desktop`
-(and `~/.config/mi-noter` for the settings, `~/.local/state/mi-noter` for the recent files).
+(and `~/.config/mi-noter` for the settings, `~/.local/state/mi-noter` for the recent files
+and last session).
 
 ### From source
 
@@ -45,8 +46,8 @@ cargo install --path mi-noter
 mi-noter file.txt
 ```
 
-Settings are saved to `~/.config/mi-noter/settings`, the Open Recent list to
-`~/.local/state/mi-noter/recent`.
+Settings are saved to `~/.config/mi-noter/settings`, the Open Recent list and the files open
+at quit to `~/.local/state/mi-noter/recent` and `session`.
 
 ## More
 

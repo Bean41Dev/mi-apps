@@ -24,7 +24,7 @@ pub struct Recent {
 
 impl Recent {
     pub fn load(limit: usize) -> Self {
-        let file = state_file();
+        let file = state_path("recent");
         let mut paths = file
             .as_deref()
             .and_then(|f| fs::read(f).ok())
@@ -99,14 +99,15 @@ impl Recent {
     }
 }
 
-/// `$XDG_STATE_HOME/mi-noter/recent`, else `~/.local/state/mi-noter/recent`.
-fn state_file() -> Option<PathBuf> {
+/// `$XDG_STATE_HOME/mi-noter/<name>`, else `~/.local/state/mi-noter/<name>`: where XDG puts
+/// history like the recent files and the last session.
+pub fn state_path(name: &str) -> Option<PathBuf> {
     // The XDG spec says to ignore an empty or relative XDG_STATE_HOME.
     let state = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(state.join("mi-noter/recent"))
+    Some(state.join("mi-noter").join(name))
 }
 
 /// Paths as raw bytes, so names that aren't UTF-8 survive. Only absolute paths, newest first.

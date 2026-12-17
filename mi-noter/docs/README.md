@@ -68,6 +68,14 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   background.
 - **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
   empty tab that's created on save.
+- **Last session**: the files open when mi-noter quits (tab order and the active tab) open
+  again at the next start without files. Started with files ("Open with", the command line),
+  it opens only those, so each such window isn't filled with the whole session. Files are
+  restored one after another to keep their order; one that's gone since is skipped
+  quietly; restored files don't reshuffle Open Recent. Untitled tabs and unsaved changes
+  aren't kept (yet). Saved on exit to `$XDG_STATE_HOME/mi-noter/session`, one path per line,
+  `*` before the active one; when quitting asks about unsaved files, the tabs as they were
+  when the quit started.
 - **Updates**: at start (unless turned off in Settings) mi-noter asks GitHub for a newer
   release. If there is one, the version next to the gear turns into a link with ↑ in front.
   Clicking the version opens the Updates window:
@@ -109,6 +117,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
+| `session.rs` | `Session`: the files open at quit and the active one, read at start and written on exit |
 | `settings.rs` | `Settings`: load, parse, save |
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
@@ -197,7 +206,7 @@ Also:
 - A file with mixed line endings is saved with the majority ending everywhere (the status bar
   says so).
 - Each launch is its own window; opening a file from the file manager doesn't add a tab to a
-  running mi-noter.
+  running mi-noter. With several windows open, the last one to quit decides the session.
 - Not yet (see [TODO.md](TODO.md)): reloading files changed on disk, word wrap, other
   encodings.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and

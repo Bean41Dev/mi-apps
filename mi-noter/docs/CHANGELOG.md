@@ -6,8 +6,9 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ### Added
 
-- Word wrap: View > Word Wrap breaks long lines at the window's width, after the last space
-  that fits. Up and Down move through the wrapped rows. The choice is remembered.
+- Word wrap: View > Word Wrap or the new toolbar button breaks long lines at the window's
+  width, after the last space that fits. Up and Down move through the wrapped rows. The
+  choice is remembered.
 
 ### Fixed
 

@@ -50,6 +50,9 @@ pub struct View {
 struct Wrap {
     cols: usize,
     tab_width: usize,
+    /// Of each line, see [`width`]. They don't depend on `cols`, so a new window width only
+    /// has to wrap the lines wider than it.
+    widths: Vec<usize>,
     starts: Vec<usize>,
 }
 
@@ -110,39 +113,48 @@ fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
         view.wrap = None;
         return;
     };
-    let w = view.wrap.get_or_insert_with(Wrap::default);
-    if (w.cols, w.tab_width) != (cols, tab_width) || w.starts.is_empty() {
-        let mut row = 0;
-        let starts = std::iter::once(0)
-            .chain(rope.lines().map(|l| {
-                row += rows_of(l, cols, tab_width);
-                row
-            }))
-            .collect();
-        *w = Wrap {
-            cols,
-            tab_width,
-            starts,
-        };
-    } else if let Some((line, unchanged)) = changed {
-        // Lines above the change keep their rows, the changed ones are counted again, and
-        // the unchanged ones below keep their counts, shifted.
-        let tail = rope.len_lines() - unchanged;
-        let keep = w.starts.len() - 1 - tail;
-        let mut row = w.starts[line];
-        let fresh: Vec<usize> = rope
-            .lines_at(line)
-            .take(unchanged - line)
-            .map(|l| {
-                row += rows_of(l, cols, tab_width);
-                row
-            })
-            .collect();
-        let delta = row as isize - w.starts[keep] as isize;
-        for s in &mut w.starts[keep + 1..] {
-            *s = s.wrapping_add_signed(delta);
+    let rows = |width: usize, line: usize| {
+        if width <= cols {
+            1
+        } else {
+            rows_of(rope.line(line), cols, tab_width)
         }
-        w.starts.splice(line + 1..=keep, fresh);
+    };
+    let w = view.wrap.get_or_insert_with(Wrap::default);
+    if w.tab_width != tab_width || w.starts.is_empty() {
+        w.tab_width = tab_width;
+        w.widths = rope.lines().map(|l| width(l, tab_width)).collect();
+        w.cols = 0;
+    } else if let Some((line, unchanged)) = changed {
+        // Lines above the change are as they were, the changed ones are measured again, and
+        // the unchanged ones below keep their widths and row counts, shifted.
+        let keep = w.widths.len() - (rope.len_lines() - unchanged);
+        let fresh = rope.lines_at(line).take(unchanged - line);
+        w.widths
+            .splice(line..keep, fresh.map(|l| width(l, tab_width)));
+        if w.cols == cols {
+            let mut row = w.starts[line];
+            let fresh: Vec<usize> = (line..unchanged)
+                .map(|i| {
+                    row += rows(w.widths[i], i);
+                    row
+                })
+                .collect();
+            let delta = row as isize - w.starts[keep] as isize;
+            for s in &mut w.starts[keep + 1..] {
+                *s = s.wrapping_add_signed(delta);
+            }
+            w.starts.splice(line + 1..=keep, fresh);
+        }
+    }
+    if w.cols != cols {
+        w.cols = cols;
+        let mut row = 0;
+        let counted = w.widths.iter().enumerate().map(|(i, &width)| {
+            row += rows(width, i);
+            row
+        });
+        w.starts = std::iter::once(0).chain(counted).collect();
     }
 }
 
@@ -530,19 +542,22 @@ fn wrap(chars: impl Iterator<Item = char>, cols: usize, mut row: impl FnMut(usiz
     }
 }
 
-/// How many screen rows `line` (from the rope, with its line break) takes at `cols` columns.
-fn rows_of(line: RopeSlice, cols: usize, tab_width: usize) -> usize {
+/// The width of `line` (from the rope, with its line break) in columns, with every tab at
+/// its widest: its displayed width, or a little more with tabs. Most lines are narrower than
+/// the window even so, and take one row without being wrapped.
+fn width(line: RopeSlice, tab_width: usize) -> usize {
     let line = trim_eol(line);
-    // Most lines fit even with every tab at its widest: skip expanding them.
     let tabs: usize = line
         .chunks()
         .map(|c| c.bytes().filter(|&b| b == b'\t').count())
         .sum();
-    if line.len_chars() + tabs * (tab_width - 1) <= cols {
-        return 1;
-    }
+    line.len_chars() + tabs * (tab_width - 1)
+}
+
+/// How many screen rows `line` (from the rope, with its line break) takes at `cols` columns.
+fn rows_of(line: RopeSlice, cols: usize, tab_width: usize) -> usize {
     let mut rows = 1;
-    wrap(displayed(line, tab_width), cols, |_| rows += 1);
+    wrap(displayed(trim_eol(line), tab_width), cols, |_| rows += 1);
     rows
 }
 
@@ -1164,18 +1179,18 @@ mod tests {
 
     #[test]
     fn row_table_follows_edits_like_a_full_recount() {
-        let recount = |d: &Doc| {
+        let recount = |d: &Doc, cols| {
             let mut row = 0;
             std::iter::once(0)
                 .chain(d.rope.lines().map(|l| {
-                    row += rows_of(l, 10, 4);
+                    row += rows_of(l, cols, 4);
                     row
                 }))
                 .collect::<Vec<_>>()
         };
         let check = |d: &mut Doc, view: &mut View, what: &str| {
             sync(d, view, Some(10), 4);
-            assert_eq!(view.wrap.as_ref().unwrap().starts, recount(d), "{what}");
+            assert_eq!(view.wrap.as_ref().unwrap().starts, recount(d, 10), "{what}");
         };
         let mut d = doc(&"a long line of words\nshort\n\tx\n".repeat(4), 0, 0);
         let v = &mut View::default();
@@ -1205,6 +1220,9 @@ mod tests {
         check(&mut d, v, "undo");
         d.redo();
         check(&mut d, v, "redo");
+        // A new width counts from the widths kept up to date through the edits above.
+        sync(&mut d, v, Some(7), 4);
+        assert_eq!(v.wrap.as_ref().unwrap().starts, recount(&d, 7), "narrower");
 
         let mut d = doc("one two three four", 0, 0);
         let v = &mut View::default();

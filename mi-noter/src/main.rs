@@ -406,6 +406,31 @@ fn tail_button(ui: &mut egui::Ui, enabled: bool, on: bool) -> egui::Response {
     response
 }
 
+/// Word wrap: a line that runs to the edge and turns back under itself, as an arrow.
+fn wrap_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    use egui::{Shape, pos2, vec2};
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let (response, stroke, r) = drawn_button(ui, true, on);
+    let (top, mid, low) = (r.top() + 1.5, r.center().y, r.bottom() - 1.5);
+    let painter = ui.painter();
+    painter.line_segment([pos2(r.left(), top), pos2(r.right(), top)], stroke);
+    let rad = (low - mid) / 2.0;
+    let center = pos2(r.right() - rad, mid + rad);
+    let tip = pos2(r.left() + 4.0, low);
+    let arc = (0..=8).map(|i| {
+        let a = -FRAC_PI_2 + PI * i as f32 / 8.0;
+        center + rad * vec2(a.cos(), a.sin())
+    });
+    let path = std::iter::once(pos2(r.left(), mid))
+        .chain(arc)
+        .chain([tip])
+        .collect();
+    painter.add(Shape::line(path, stroke));
+    let head = vec![tip + vec2(3.0, -3.0), tip, tip + vec2(3.0, 3.0)];
+    painter.add(Shape::line(head, stroke));
+    response
+}
+
 /// A floppy disk drawn as an outline, to match the New and Open glyphs (the font only has a
 /// filled 💾).
 fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
@@ -1137,6 +1162,12 @@ impl App {
                 command = Some(Command::Save);
             }
             ui.separator();
+            if wrap_button(ui, self.settings.word_wrap)
+                .on_hover_text("Word wrap: break long lines at the window's edge")
+                .clicked()
+            {
+                command = Some(Command::WordWrap);
+            }
             let hint = if doc.path.is_some() {
                 "Tail: follow the end of this file as it grows"
             } else {

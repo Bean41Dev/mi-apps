@@ -13,7 +13,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - A toolbar under the menus has New, Open and Save as icons (tooltips name them and their
     shortcuts; Save is greyed out when there's nothing to save). Double-clicking the empty
     space next to the tabs also makes a new file.
-  - After a separator, Tail (an arrow down to a line) follows the end of the file as it
+  - After a separator, Word Wrap (a line turning back under itself; pressed while on), the
+    same setting as View > Word Wrap.
+  - Then Tail (an arrow down to a line) follows the end of the file as it
     grows, like `tail -f`: on, it jumps to the end, and every reload (see "Files changed by
     other programs") jumps there again. It's per tab: the button shows pressed only on tabs
     that tail. Greyed out for untitled tabs; not kept in the session.
@@ -42,14 +44,16 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - Ctrl+Backspace/Delete delete a word.
   - IME: the composition is drawn at the cursor and only becomes text when committed.
   - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is).
-  - Word wrap (View > Word Wrap, saved, for all tabs): long lines continue on the next screen
-    row, breaking after the last space that fits, or mid-word for a word longer than the
-    window. Continuation rows have no line number. Up/Down and PgUp/PgDn move by screen rows;
-    Home/End go to the start/end of the whole line. Rows are counted in columns (the font
-    is monospace), so the scroll height is known without laying out the file. An edit
+  - Word wrap (View > Word Wrap or the toolbar, saved, for all tabs): long lines continue on
+    the next screen row, breaking after the last space that fits, or mid-word for a word
+    longer than the window. Continuation rows have no line number. Up/Down and PgUp/PgDn move
+    by screen rows; Home/End go to the start/end of the whole line. Rows are counted in
+    columns (the font is monospace), so the scroll height is known without laying out the
+    file. An edit
     recounts only the lines it changed (the document reports the unchanged text before and
-    after it); turning wrap on or resizing the window recounts all, about 30 ms per 100k
-    lines.
+    after it). Each line's width is kept too (it doesn't depend on the window), so a new
+    window width or zoom only wraps the lines wider than the window: resizing costs about
+    as much as without wrap.
 - **Find and replace** (Ctrl+F / Ctrl+H, a bar at the bottom):
   - Match case, whole word, regular expression ([`regex`](https://docs.rs/regex) syntax,
     `^`/`$` match at line breaks, `$1`/`${name}` in the replacement).

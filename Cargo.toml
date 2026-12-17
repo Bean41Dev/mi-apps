@@ -21,6 +21,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+# Dependencies optimized in debug builds too: unoptimized, egui's text layout makes zooming
+# take ~100 ms a frame. Built once, so rebuilds of our own code stay as fast.
+opt-level = 2
 
 [profile.release]
 strip = true

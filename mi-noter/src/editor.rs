@@ -498,8 +498,11 @@ fn on_event(
             ..
         } => on_key(ui, doc, view, style, metrics, *key, *modifiers),
         Event::Ime(ime) if editable => match ime {
+            // Wayland answers every move of the IME cursor area (e.g. each scroll) with an
+            // empty composition: that must not scroll back to the cursor.
+            ImeEvent::Preedit { text, .. } if text.is_empty() => view.preedit.clear(),
             ImeEvent::Preedit { text, .. } => {
-                if !text.is_empty() && !doc.sel.is_empty() {
+                if !doc.sel.is_empty() {
                     doc.replace_selection("", EditKind::Other);
                 }
                 view.preedit.clone_from(text);
@@ -1093,6 +1096,51 @@ mod tests {
             h.frame(vec![press(on_second, false)]);
         }
         assert_eq!(h.doc.selected_text(), "second");
+    }
+
+    #[test]
+    fn wheel_scrolling_stays_put_when_the_ime_reports_nothing() {
+        // Where the cursor is on screen once scrolling (smooth, over several frames) settles.
+        let cursor_y_after = |h: &mut Harness, events| {
+            h.frame(events);
+            for _ in 0..8 {
+                h.frame(vec![]);
+            }
+            h.frame(vec![])
+                .platform_output
+                .ime
+                .unwrap()
+                .cursor_rect
+                .min
+                .y
+        };
+        let mut h = Harness::new();
+        cursor_y_after(&mut h, vec![text(&"line\n".repeat(500))]);
+        let top = cursor_y_after(&mut h, vec![key(Key::Home, egui::Modifiers::COMMAND)]);
+        assert!(top.abs() < 1.0, "Ctrl+Home shows the top: {top}");
+        h.frame(vec![Event::PointerMoved(pos2(400.0, 300.0))]);
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let scrolled = cursor_y_after(&mut h, vec![wheel]);
+        assert!(
+            scrolled < top - 1000.0,
+            "the wheel scrolled the cursor away: {scrolled}"
+        );
+        // On Wayland every move of the IME cursor area is answered with an empty composition.
+        let empty = Event::Ime(ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        });
+        assert_eq!(
+            cursor_y_after(&mut h, vec![empty]),
+            scrolled,
+            "no jump back to the cursor"
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - The first file opened replaces the empty "Untitled" tab; opening a file that's already
     open switches to its tab.
   - Files dropped anywhere on the window open like File → Open. winit 0.30 only reports
-    drops on X11 (egui's `dropped_files`); on Wayland `dnd.rs` listens on the window's own
+    drops on X11 (egui's `dropped_files`); on Wayland `wayland.rs` listens on the window's own
     Wayland connection with a thread of its own (like egui's clipboard), accepts
     `text/uri-list` and opens the local files in it. That thread waits at most 100 ms at a
     time and is stopped in `on_exit`, before the window and its connection go away; a drag
@@ -82,11 +82,16 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   builds stay in the foreground so their output shows.
 - **One window**: the first mi-noter listens on `$XDG_RUNTIME_DIR/mi-noter-<display>.sock`
   (`instance.rs`). A later launch ("Open with", the command line) hands its files over there,
-  absolute paths each ending in NUL, and exits once the running one answers; that one opens
-  them as tabs and asks to come to the front (a launch without files only does that). No
-  answer within 3 s: the launch opens a window of its own. A socket left behind by a crash is
-  replaced. On quit the socket is removed first, so the restart after an update doesn't hand
-  its files to the quitting window.
+  with its activation token first and then absolute paths, each ending in NUL, and exits once
+  the running one answers; that one opens them as tabs and comes to the front (a launch
+  without files only does that). No answer within 3 s: the launch opens a window of its own.
+  A socket left behind by a crash is replaced. On quit the socket is removed first, so the
+  restart after an update doesn't hand its files to the quitting window.
+  - Coming to the front: on X11 egui's Focus command. On Wayland winit's `focus_window` does
+    nothing, so `wayland.rs` activates the window through xdg-activation with the token the
+    launch had in `$XDG_ACTIVATION_TOKEN` (set by file managers, launchers, KRunner). Without
+    one it asks for a token itself, which KWin refuses (the requester isn't the active
+    window), so the window is only highlighted in the task bar.
 - **Last session**: the files open when mi-noter quits (tab order and the active tab) open
   again at the next start without files. Started with files, it opens only those. Files are
   restored one after another to keep their order; one that's gone since is skipped
@@ -137,7 +142,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | File | Role |
 |---|---|
 | `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, Go to line, path box, settings modal |
-| `dnd.rs` | Files dropped on the window on Wayland: the listening thread (`Drops`) and the `text/uri-list` parsing |
+| `wayland.rs` | What winit doesn't do on Wayland, on a thread with the window's connection (`Wayland`): dropped files (`text/uri-list`) and coming to the front (xdg-activation) |
 | `doc.rs` | `Doc`: rope, path, line ending, BOM, read-only reason, selection, undo/redo groups and the saved state |
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
@@ -235,8 +240,9 @@ Syntax highlighting:
 Also:
 - A file with mixed line endings is saved with the majority ending everywhere (the status bar
   says so).
-- Coming to the front is up to the desktop: on Wayland it may only highlight mi-noter in the
-  task bar instead.
+- Started from a terminal that doesn't pass an activation token (Ghostty, for one) while
+  mi-noter runs, the file opens as a tab but the window is only highlighted in the task bar:
+  on Wayland only the compositor decides, and it wants a token from what you last used.
 - Not yet (see [TODO.md](TODO.md)): word wrap, other encodings.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
   it doesn't read `.gitignore` (it only skips hidden folders).

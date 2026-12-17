@@ -1922,6 +1922,7 @@ dependencies = [
  "rustix 1.1.6",
  "syntect",
  "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 

@@ -8,7 +8,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 - Drop files anywhere on the window to open them.
 - Opening a file while mi-noter runs (from a terminal or "Open with") adds a tab to that
-  window instead of opening another one.
+  window instead of opening another one, and brings it to the front (from a terminal that
+  doesn't pass an activation token, it's highlighted in the task bar instead).
 
 ### Changed
 

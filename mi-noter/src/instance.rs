@@ -1,7 +1,8 @@
 //! One window for all launches: the first mi-noter listens on a Unix socket in
 //! `$XDG_RUNTIME_DIR`; a later `mi-noter file…` (or "Open with") hands its files to it there and
-//! exits. Message: the absolute paths, each followed by a NUL; the answer: one byte once the
-//! running mi-noter took them.
+//! exits. Message: the launch's activation token (`$XDG_ACTIVATION_TOKEN`, to bring the window
+//! to the front on Wayland; may be empty), then the absolute paths, each followed by a NUL;
+//! the answer: one byte once the running mi-noter took them.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -27,12 +28,13 @@ pub fn socket_path() -> Option<PathBuf> {
     Some(PathBuf::from(dir).join(format!("mi-noter-{display}.sock")))
 }
 
-/// Gives `paths` to the running mi-noter; true when it took them (none: it comes to the front).
-pub fn hand_over(socket: &Path, paths: &[PathBuf]) -> bool {
+/// Gives `paths` to the running mi-noter, which comes to the front; true when it took them.
+pub fn hand_over(socket: &Path, token: Option<&str>, paths: &[PathBuf]) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return false;
     };
-    let mut message = Vec::new();
+    let mut message = token.unwrap_or_default().as_bytes().to_vec();
+    message.push(0);
     for path in paths {
         message.extend_from_slice(path.as_os_str().as_bytes());
         message.push(0);
@@ -76,7 +78,7 @@ impl Server {
     }
 }
 
-/// Files from later launches come as `Done::Open`, and the window comes to the front.
+/// Files from later launches come as `Done::Launched`.
 pub fn serve(
     listener: UnixListener,
     socket: PathBuf,
@@ -95,14 +97,19 @@ pub fn serve(
             {
                 continue;
             }
-            let paths = message
-                .split(|&b| b == 0)
+            let mut fields = message.split(|&b| b == 0);
+            let token = fields
+                .next()
+                .filter(|t| !t.is_empty())
+                .map(|t| String::from_utf8_lossy(t).into_owned());
+            let paths = fields
                 .filter(|p| !p.is_empty())
                 .map(|p| PathBuf::from(OsStr::from_bytes(p)))
                 .collect();
-            if out.send(Done::Open(paths)).is_err() {
+            if out.send(Done::Launched { paths, token }).is_err() {
                 return;
             }
+            // Enough on X11; on Wayland it takes the token (see `wayland::Wayland::activate`).
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.request_repaint();
             let _ = stream.write_all(b"1");
@@ -120,7 +127,7 @@ mod tests {
         let socket = std::env::temp_dir().join(format!("mi-noter-{}.sock", std::process::id()));
         // A socket file left behind by a crashed mi-noter: nobody takes the files...
         drop(UnixListener::bind(&socket).unwrap());
-        assert!(!hand_over(&socket, &[PathBuf::from("/a")]));
+        assert!(!hand_over(&socket, None, &[PathBuf::from("/a")]));
 
         // ...and the next mi-noter takes over the socket.
         let listener = bind(&socket).expect("a stale socket is replaced");
@@ -131,14 +138,19 @@ mod tests {
             PathBuf::from("/a b.txt"),
             PathBuf::from(OsStr::from_bytes(b"/caf\xE9")),
         ];
-        assert!(hand_over(&socket, &paths));
-        let Ok(Done::Open(got)) = rx.recv() else {
+        assert!(hand_over(&socket, Some("tok"), &paths));
+        let Ok(Done::Launched { paths: got, token }) = rx.recv() else {
             panic!("no files")
         };
         assert_eq!(got, paths, "names that aren't UTF-8 too");
-        assert!(hand_over(&socket, &[]), "no files: just to the front");
+        assert_eq!(token.as_deref(), Some("tok"));
+        assert!(hand_over(&socket, None, &[]), "no files: just to the front");
+        let Ok(Done::Launched { paths, token }) = rx.recv() else {
+            panic!("nothing")
+        };
+        assert!(paths.is_empty() && token.is_none());
 
         server.stop();
-        assert!(!hand_over(&socket, &[PathBuf::from("/a")]), "stopped");
+        assert!(!hand_over(&socket, None, &[PathBuf::from("/a")]), "stopped");
     }
 }

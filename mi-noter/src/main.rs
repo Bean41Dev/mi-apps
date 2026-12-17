@@ -1,4 +1,3 @@
-mod dnd;
 mod doc;
 mod editor;
 mod files;
@@ -10,6 +9,7 @@ mod recent;
 mod search;
 mod session;
 mod settings;
+mod wayland;
 
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
@@ -32,8 +32,9 @@ fn main() -> eframe::Result {
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
     let socket = instance::socket_path();
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
     if let Some(socket) = &socket
-        && instance::hand_over(socket, &paths)
+        && instance::hand_over(socket, token.as_deref(), &paths)
     {
         return Ok(());
     }
@@ -73,7 +74,7 @@ fn main() -> eframe::Result {
                 session::load(),
                 paths,
             );
-            app.drops = dnd::listen(cc, app.jobs.sender());
+            app.wayland = wayland::start(cc, app.jobs.sender());
             app.instance = listener.map(|(listener, socket)| {
                 instance::serve(listener, socket, app.jobs.sender(), cc.egui_ctx.clone())
             });
@@ -479,8 +480,8 @@ struct App {
     restore_active: Option<PathBuf>,
     /// The open files when quitting started: the quit closes the tabs one by one.
     quit_session: Option<session::Session>,
-    /// Listening for files dropped on the window (Wayland only).
-    drops: Option<dnd::Drops>,
+    /// Dropped files and coming to the front, on Wayland.
+    wayland: Option<wayland::Wayland>,
     /// Taking the files of later launches.
     instance: Option<instance::Server>,
     window_title: String,
@@ -525,7 +526,7 @@ impl App {
             restoring: None,
             restore_active: None,
             quit_session: None,
-            drops: None,
+            wayland: None,
             instance: None,
             window_title: String::new(),
         };
@@ -805,6 +806,12 @@ impl App {
             match done {
                 Done::OnDisk { path, stamp } => self.on_disk(&path, stamp),
                 Done::Open(paths) => paths.into_iter().for_each(|p| self.open_path(p)),
+                Done::Launched { paths, token } => {
+                    paths.into_iter().for_each(|p| self.open_path(p));
+                    if let Some(wayland) = &self.wayland {
+                        wayland.activate(token);
+                    }
+                }
                 Done::Reloaded { tab, result } => {
                     let Some(i) = self.index(tab) else { continue };
                     let tab = &mut self.tabs[i];
@@ -1397,8 +1404,8 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self) {
         // Now, while the window (and the Wayland connection the thread uses) still exists.
-        if let Some(drops) = &mut self.drops {
-            drops.stop();
+        if let Some(wayland) = &mut self.wayland {
+            wayland.stop();
         }
         // Before a restart after an update: that one becomes the running mi-noter.
         if let Some(instance) = &self.instance {

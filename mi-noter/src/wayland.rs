@@ -1,6 +1,9 @@
-//! Files dropped on the window, on Wayland. winit 0.30 only reports drops on X11 (there egui
-//! has them in `RawInput::dropped_files`), so this listens on the window's own Wayland
-//! connection, with its own event queue and thread: the way egui's clipboard does it.
+//! What winit 0.30 doesn't do on Wayland, done on the window's own Wayland connection with an
+//! event queue and thread of our own (the way egui's clipboard works):
+//! - files dropped on the window (winit only reports drops on X11; there egui has them in
+//!   `RawInput::dropped_files`);
+//! - bringing the window to the front (winit's `focus_window` does nothing on Wayland), with
+//!   the activation token of the launch that asked for it.
 
 use std::collections::HashSet;
 use std::io::{self, Read};
@@ -8,12 +11,12 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use wayland_client::backend::{Backend, ObjectId, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -22,7 +25,12 @@ use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceMa
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
 use crate::files::Done;
 
@@ -30,14 +38,22 @@ const URI_LIST: &str = "text/uri-list";
 /// How long the thread waits at a time before looking at the stop flag.
 const TICK: Duration = Duration::from_millis(100);
 
-/// The listening thread. Must be stopped while the window still exists: it shares winit's
-/// Wayland connection, which goes away with the window.
-pub struct Drops {
+/// The thread. Must be stopped while the window still exists: it shares winit's Wayland
+/// connection, which goes away with the window.
+pub struct Wayland {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    activate: Sender<Option<String>>,
 }
 
-impl Drops {
+impl Wayland {
+    /// Brings the window to the front, with the activation token of the launch that asked
+    /// (`$XDG_ACTIVATION_TOKEN`). Without one, the window asks for a token itself, which the
+    /// desktop may only honour by highlighting it in the task bar.
+    pub fn activate(&self, token: Option<String>) {
+        let _ = self.activate.send(token);
+    }
+
     pub fn stop(&mut self) {
         self.stop.store(true, Relaxed);
         if let Some(thread) = self.thread.take() {
@@ -46,18 +62,28 @@ impl Drops {
     }
 }
 
-/// Starts listening when the window is on Wayland; dropped files come as `Done::Open`.
-pub fn listen(cc: &eframe::CreationContext, out: Sender<Done>) -> Option<Drops> {
-    let RawDisplayHandle::Wayland(handle) = cc.display_handle().ok()?.as_raw() else {
+/// Starts the thread when the window is on Wayland; dropped files come as `Done::Open`.
+pub fn start(cc: &eframe::CreationContext, out: Sender<Done>) -> Option<Wayland> {
+    let RawDisplayHandle::Wayland(display) = cc.display_handle().ok()?.as_raw() else {
         return None;
     };
-    // Safety: the display lives as long as the window, and `Drops::stop` ends the thread
-    // before the window goes (`App::on_exit`).
-    let backend = unsafe { Backend::from_foreign_display(handle.display.as_ptr().cast()) };
+    let RawWindowHandle::Wayland(window) = cc.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // Safety: the display and the window's surface live as long as the window, and
+    // `Wayland::stop` ends the thread before the window goes (`App::on_exit`).
+    let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
     let conn = Connection::from_backend(backend);
+    let surface =
+        unsafe { ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast()) };
+    let surface = WlSurface::from_id(&conn, surface.ok()?).ok()?;
     let stop = Arc::new(AtomicBool::new(false));
+    let (activate, requests) = channel();
     let mut state = State {
         conn,
+        surface,
+        activation: None,
+        requests,
         stop: Arc::clone(&stop),
         with_files: HashSet::new(),
         entered: None,
@@ -66,17 +92,24 @@ pub fn listen(cc: &eframe::CreationContext, out: Sender<Done>) -> Option<Drops> 
     };
     let thread = std::thread::spawn(move || {
         if let Err(e) = state.run() {
-            eprintln!("mi-noter: dropping files on the window won't work: {e}");
+            eprintln!("mi-noter: dropping files and coming to the front won't work: {e}");
         }
     });
-    Some(Drops {
+    Some(Wayland {
         stop,
         thread: Some(thread),
+        activate,
     })
 }
 
 struct State {
     conn: Connection,
+    /// The window's.
+    surface: WlSurface,
+    /// None when the compositor doesn't have xdg-activation.
+    activation: Option<XdgActivationV1>,
+    /// From `Wayland::activate`.
+    requests: Receiver<Option<String>>,
     stop: Arc<AtomicBool>,
     /// Offers that can be read as a list of files.
     with_files: HashSet<ObjectId>,
@@ -93,7 +126,11 @@ impl State {
         let manager: WlDataDeviceManager = globals.bind(&qh, 1..=3, ())?;
         let seat: WlSeat = globals.bind(&qh, 1..=1, ())?;
         let _device = manager.get_data_device(&seat, &qh, ());
+        self.activation = globals.bind(&qh, 1..=1, ()).ok();
         while !self.stop.load(Relaxed) {
+            while let Ok(token) = self.requests.try_recv() {
+                self.activate(token, &qh);
+            }
             queue.dispatch_pending(self)?;
             queue.flush()?;
             let Some(guard) = queue.prepare_read() else {
@@ -108,6 +145,22 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    fn activate(&self, token: Option<String>, qh: &QueueHandle<Self>) {
+        let Some(activation) = &self.activation else {
+            return;
+        };
+        match token {
+            Some(token) => activation.activate(token, &self.surface),
+            // The token comes in `Event::Done`.
+            None => {
+                let request = activation.get_activation_token(qh, ());
+                request.set_surface(&self.surface);
+                request.set_app_id("mi-noter".into());
+                request.commit();
+            }
+        }
     }
 
     fn dropped(&mut self, offer: WlDataOffer) {
@@ -240,6 +293,36 @@ impl Dispatch<WlDataOffer, ()> for State {
         {
             state.with_files.insert(offer.id());
         }
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        request: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event
+            && let Some(activation) = &state.activation
+        {
+            activation.activate(token, &state.surface);
+            request.destroy();
+        }
+    }
+}
+
+impl Dispatch<XdgActivationV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &XdgActivationV1,
+        _: <XdgActivationV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 

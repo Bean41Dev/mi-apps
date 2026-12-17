@@ -73,8 +73,13 @@ pub enum Done {
         /// The file as saved, so the watcher doesn't take our own save for someone else's.
         stamp: Option<Stamp>,
     },
-    /// Files to open: dropped on the window, or handed over by another launch.
+    /// Files dropped on the window.
     Open(Vec<PathBuf>),
+    /// Files from a later launch, and its activation token to come to the front with.
+    Launched {
+        paths: Vec<PathBuf>,
+        token: Option<String>,
+    },
     /// A watched file changed on disk (None: it's gone).
     OnDisk { path: PathBuf, stamp: Option<Stamp> },
     Picked {

@@ -1,3 +1,4 @@
+mod dnd;
 mod doc;
 mod editor;
 mod files;
@@ -53,14 +54,16 @@ fn main() -> eframe::Result {
                 updates.check(&cc.egui_ctx);
             }
             let recent = recent::Recent::load(settings.recent_files);
-            Ok(Box::new(App::new(
+            let mut app = App::new(
                 cc.egui_ctx.clone(),
                 settings,
                 updates,
                 recent,
                 session::load(),
                 paths,
-            )))
+            );
+            app.drops = dnd::listen(cc, app.jobs.sender());
+            Ok(Box::new(app))
         }),
     )
 }
@@ -433,6 +436,8 @@ struct App {
     restore_active: Option<PathBuf>,
     /// The open files when quitting started: the quit closes the tabs one by one.
     quit_session: Option<session::Session>,
+    /// Listening for files dropped on the window (Wayland only).
+    drops: Option<dnd::Drops>,
     window_title: String,
 }
 
@@ -475,6 +480,7 @@ impl App {
             restoring: None,
             restore_active: None,
             quit_session: None,
+            drops: None,
             window_title: String::new(),
         };
         app.add_tab(Doc::new(None), 0);
@@ -752,6 +758,7 @@ impl App {
         for done in done {
             match done {
                 Done::OnDisk { path, stamp } => self.on_disk(&path, stamp),
+                Done::Dropped(paths) => paths.into_iter().for_each(|p| self.open_path(p)),
                 Done::Reloaded { tab, result } => {
                     let Some(i) = self.index(tab) else { continue };
                     let tab = &mut self.tabs[i];
@@ -1343,6 +1350,10 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        // Now, while the window (and the Wayland connection the thread uses) still exists.
+        if let Some(drops) = &mut self.drops {
+            drops.stop();
+        }
         let session = self.quit_session.take().unwrap_or_else(|| self.session());
         session::save(&session);
         self.updates.restart_on_exit(&self.reopen);
@@ -1360,6 +1371,15 @@ impl eframe::App for App {
             self.closing = self.tabs.iter().map(|t| t.id).collect();
         }
         self.finished_jobs();
+        // Files dropped on the window, on X11 (on Wayland they come as `Done::Dropped`).
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        dropped.into_iter().for_each(|p| self.open_path(p));
 
         let modal = self.modal_open();
         let menu = egui::Panel::top("menu")

@@ -73,6 +73,8 @@ pub enum Done {
         /// The file as saved, so the watcher doesn't take our own save for someone else's.
         stamp: Option<Stamp>,
     },
+    /// Files dropped on the window.
+    Dropped(Vec<PathBuf>),
     /// A watched file changed on disk (None: it's gone).
     OnDisk { path: PathBuf, stamp: Option<Stamp> },
     Picked {
@@ -105,6 +107,11 @@ impl Jobs {
             ctx,
             watched,
         }
+    }
+
+    /// For threads of their own that report here, e.g. dropped files.
+    pub fn sender(&self) -> Sender<Done> {
+        self.tx.clone()
     }
 
     /// The files to watch for changes by other programs.

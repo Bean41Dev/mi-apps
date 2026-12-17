@@ -1916,9 +1916,12 @@ version = "0.4.0"
 dependencies = [
  "eframe",
  "mi-kit",
+ "raw-window-handle",
  "regex",
  "ropey",
+ "rustix 1.1.6",
  "syntect",
+ "wayland-client",
  "zbus",
 ]
 

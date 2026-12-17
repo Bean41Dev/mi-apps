@@ -102,7 +102,7 @@ fn request_path(unique_name: &str, token: &str) -> String {
 
 /// `file:///home/me/a%20b.txt` -> `/home/me/a b.txt`; None for other schemes and remote hosts.
 /// Decodes to bytes, so names that aren't UTF-8 survive.
-fn path_from_uri(uri: &str) -> Option<PathBuf> {
+pub fn path_from_uri(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let path = rest.strip_prefix("localhost").unwrap_or(rest).as_bytes();
     if path.first() != Some(&b'/') {

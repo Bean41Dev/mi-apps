@@ -19,6 +19,12 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     that tail. Greyed out for untitled tabs; not kept in the session.
   - The first file opened replaces the empty "Untitled" tab; opening a file that's already
     open switches to its tab.
+  - Files dropped anywhere on the window open like File → Open. winit 0.30 only reports
+    drops on X11 (egui's `dropped_files`); on Wayland `dnd.rs` listens on the window's own
+    Wayland connection with a thread of its own (like egui's clipboard), accepts
+    `text/uri-list` and opens the local files in it. That thread waits at most 100 ms at a
+    time and is stopped in `on_exit`, before the window and its connection go away; a drag
+    source that never sends its list is given up on after 5 s.
   - ● in the tab and window title marks unsaved changes. Closing a tab or quitting (Ctrl+Q or
     the window's close button) asks Save / Don't Save / Cancel for each unsaved tab, in turn.
 - **Editor**:
@@ -123,6 +129,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | File | Role |
 |---|---|
 | `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, Go to line, path box, settings modal |
+| `dnd.rs` | Files dropped on the window on Wayland: the listening thread (`Drops`) and the `text/uri-list` parsing |
 | `doc.rs` | `Doc`: rope, path, line ending, BOM, read-only reason, selection, undo/redo groups and the saved state |
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |

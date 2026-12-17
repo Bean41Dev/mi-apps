@@ -1,6 +1,6 @@
 [package]
 name = "mi-noter"
-version = "0.0.0"
+version = "0.1.0"
 description = "A fast, native text editor for Linux"
 readme = "README.md"
 keywords = ["text-editor", "editor", "linux", "egui"]
@@ -11,3 +11,9 @@ repository.workspace = true
 
 [dependencies]
 eframe.workspace = true
+mi-kit.workspace = true
+zbus.workspace = true
+regex = "1.12"
+# Without the default `unicode_lines`, only '\n' breaks lines: CRLF is converted on load and
+# save, and a lone '\r' stays an ordinary character.
+ropey = { version = "1.6", default-features = false, features = ["simd"] }

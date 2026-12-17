@@ -1,0 +1,25 @@
+# Changelog
+
+User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
+
+## Unreleased
+
+### Fixed
+
+- An empty or relative `XDG_CONFIG_HOME` no longer makes mi-tasker save its settings in the
+  current folder; it uses `~/.config/mi-tasker` instead.
+- Settings are flushed to disk before they replace the old file, so a crash can't leave an
+  empty settings file.
+
+## 0.1.0 (2026-12-17)
+
+First release.
+
+- **Usage**: live graphs for CPU (overall or per core), memory, disks, network connections
+  and GPUs (NVIDIA, AMD, Intel), including GPU memory and temperature.
+- **Processes**: grouped by app, sortable and searchable, with accurate memory use; end or
+  force-kill, open the folder or a terminal there.
+- **Startup**: turn autostart apps and startup services on or off.
+- **Services**: start, stop and restart systemd services; failed ones stand out.
+- **Disk space**: scan a disk, drill into folders, delete what you don't need.
+- **Settings**: light, dark or system theme; refresh interval from 0.5 to 5 seconds.

@@ -1,0 +1,164 @@
+//! Light / Dark / System theme, with "System" following the desktop live through the XDG portal.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use zbus::zvariant::OwnedValue;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ThemeChoice {
+    /// Follow the desktop, live.
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    /// The name saved in settings files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
+/// The chosen theme plus the desktop's last reported one; shared (Arc) with the portal watcher thread.
+pub struct Theme {
+    choice: AtomicU8,
+    /// The theme the desktop last asked for; applied whenever the choice is System.
+    system: Mutex<Option<egui::Theme>>,
+}
+
+impl Theme {
+    pub fn new(choice: ThemeChoice) -> Self {
+        Self {
+            choice: AtomicU8::new(choice as u8),
+            system: Mutex::new(None),
+        }
+    }
+
+    pub fn choice(&self) -> ThemeChoice {
+        ThemeChoice::ALL[self.choice.load(Ordering::Relaxed) as usize]
+    }
+
+    /// Stores and applies the choice; saving is the app's job.
+    pub fn set_choice(&self, ctx: &egui::Context, choice: ThemeChoice) {
+        self.choice.store(choice as u8, Ordering::Relaxed);
+        self.apply(ctx);
+    }
+
+    pub fn apply(&self, ctx: &egui::Context) {
+        match self.choice() {
+            ThemeChoice::Light => ctx.set_theme(egui::Theme::Light),
+            ThemeChoice::Dark => ctx.set_theme(egui::Theme::Dark),
+            // Desktop didn't say (no portal): let egui pick its default.
+            ThemeChoice::System => match *self.system.lock().unwrap() {
+                Some(theme) => ctx.set_theme(theme),
+                None => ctx.set_theme(egui::ThemePreference::System),
+            },
+        }
+    }
+
+    /// Called by the watcher; only takes effect (and repaints) while the choice is System.
+    pub fn system_changed(&self, ctx: &egui::Context, theme: Option<egui::Theme>) {
+        *self.system.lock().unwrap() = theme;
+        if self.choice() == ThemeChoice::System {
+            self.apply(ctx);
+            ctx.request_repaint();
+        }
+    }
+}
+
+const APPEARANCE: &str = "org.freedesktop.appearance";
+const COLOR_SCHEME: &str = "color-scheme";
+
+/// winit reports no system theme on Linux, so read it from the XDG desktop portal before
+/// returning and keep following its SettingChanged signal on a background thread. No portal or
+/// no D-Bus: returns quietly.
+pub fn follow_system(ctx: &egui::Context, theme: Arc<Theme>) {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return;
+    };
+    let Ok(portal) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+    ) else {
+        return;
+    };
+    // Subscribe before reading so a change in between isn't lost.
+    let changes = portal.receive_signal("SettingChanged");
+    let initial = portal
+        .call("ReadOne", &(APPEARANCE, COLOR_SCHEME))
+        .ok()
+        .and_then(theme_from);
+    theme.system_changed(ctx, initial);
+    let Ok(changes) = changes else { return };
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        for msg in changes {
+            let Ok((namespace, key, value)) =
+                msg.body().deserialize::<(String, String, OwnedValue)>()
+            else {
+                continue;
+            };
+            if namespace == APPEARANCE && key == COLOR_SCHEME {
+                theme.system_changed(&ctx, theme_from(value));
+            }
+        }
+    });
+}
+
+fn theme_from(color_scheme: OwnedValue) -> Option<egui::Theme> {
+    // 0 = no preference, 1 = prefer dark, 2 = prefer light
+    match u32::try_from(color_scheme).ok()? {
+        1 => Some(egui::Theme::Dark),
+        2 => Some(egui::Theme::Light),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_theme_ignores_the_desktop_until_system_is_chosen() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(ThemeChoice::Light);
+        theme.apply(&ctx);
+        theme.system_changed(&ctx, Some(egui::Theme::Dark));
+        assert_eq!(
+            ctx.theme(),
+            egui::Theme::Light,
+            "desktop change ignored while Light is chosen"
+        );
+
+        theme.set_choice(&ctx, ThemeChoice::System);
+        assert_eq!(
+            ctx.theme(),
+            egui::Theme::Dark,
+            "System picks up the remembered desktop theme"
+        );
+        theme.system_changed(&ctx, Some(egui::Theme::Light));
+        assert_eq!(ctx.theme(), egui::Theme::Light, "and follows it live");
+    }
+}

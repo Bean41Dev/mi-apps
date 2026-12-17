@@ -1,0 +1,21 @@
+# Changelog
+
+User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
+
+## Unreleased
+
+First release (0.1.0).
+
+- **Tabs**: new, open (several files at once), save, save as, close; ● marks unsaved
+  changes, and closing or quitting asks before anything is lost.
+- **Editing**: line numbers, current-line highlight, mouse and keyboard selection, clipboard
+  (including middle-click paste), undo/redo a word at a time, automatic indentation,
+  Tab/Shift+Tab on selected lines, input methods (IME), zoom.
+- **Find and replace**: match case, whole word, regular expressions with `$1` groups, all
+  matches highlighted, replace one or all.
+- **Go to line**, and a status bar with line/column, selection, line endings and encoding.
+- **Files stay as they were**: LF/CRLF and the UTF-8 byte order mark are kept on save, so are
+  permissions, group and symlinks; files that aren't UTF-8 open read-only.
+- Native file dialogs through the desktop portal, with a path box where there's none.
+- `mi-noter file…` from the command line, and "Open with" for text files after `install.sh`.
+- **Settings**: light, dark or system theme, font size, tab width, spaces or tabs.

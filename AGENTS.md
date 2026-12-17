@@ -11,7 +11,11 @@ checks and known limitations.
 - Each app stays standalone: own name, binary, version, README, `docs/`, `install.sh`,
   `.desktop` entry and `~/.config/<app>`. `cargo install --path <app>` builds only that app.
 - `mi-kit` holds shared code, but code moves in only when a second app needs it (rule of
-  two). App-specific code stays in the app.
+  two). App-specific code stays in the app. Its modules:
+  - `theme`: System / Light / Dark choice; `follow_system` tracks the desktop via the XDG portal.
+  - `config`: `~/.config/<app>/settings` path, load, save, and `key=value` parsing.
+  - `fs`: `write_atomic`, a crash-safe file save that keeps symlinks, hard links and modes.
+  - `widgets`: the gear button and the Settings modal frame.
 - Releases are per app: tags `<app>-v<version>`, built and published with
   `./release.sh <app>`. See [docs/release.md](docs/release.md).
 
@@ -43,4 +47,6 @@ cargo build && cargo fmt && cargo fmt --check && cargo clippy -q && cargo test -
 ```
 
 No warnings, no clippy findings, all tests passing. Update the app's `docs/README.md` when
-features, layout or design rules change, and keep each README short and user-facing.
+features, layout or design rules change, and keep each README short and user-facing. Add
+user-visible changes (in user terms) under `## Unreleased` in the app's `docs/CHANGELOG.md`;
+changes to `mi-kit` go in the changelog of each app they affect.

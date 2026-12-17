@@ -1,46 +1,135 @@
 # mi-noter: detailed notes
 
-How mi-noter is meant to work and how it's laid out. For a short overview see the
-[project README](../README.md); for what's planned and in what order, [todo.md](todo.md).
+How mi-noter works, how it's laid out, and how to work on it. For a short overview see the
+[project README](../README.md); for what's planned, [TODO.md](TODO.md).
 
 mi-noter is written in Rust with [egui](https://github.com/emilk/egui) (eframe 0.38), with the
 same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone.
 
-## Status
+## Features
 
-Skeleton only: `main.rs` opens an empty window with the app id `mi-noter`.
+- **Tabs**: New (Ctrl+N), Open (Ctrl+O, several files at once), Save (Ctrl+S), Save As
+  (Ctrl+Shift+S), Close (Ctrl+W, middle click or ✕), Ctrl+Tab / Ctrl+PgUp/PgDn to switch.
+  - The first file opened replaces the empty "Untitled" tab; opening a file that's already
+    open switches to its tab.
+  - ● in the tab and window title marks unsaved changes. Closing a tab or quitting (Ctrl+Q or
+    the window's close button) asks Save / Don't Save / Cancel for each unsaved tab, in turn.
+- **Editor**:
+  - Monospace text with a line-number gutter and current-line highlight.
+  - Selection with mouse (click, Shift+click, drag with auto-scroll, double click = word,
+    triple click = line) and keyboard (Shift with arrows, Ctrl+arrows by word, Home (first
+    non-blank, then column 1), End, Ctrl+Home/End, PgUp/PgDn), Ctrl+A.
+  - Clipboard (Ctrl+X/C/V, also from the Edit menu), middle-click paste of the PRIMARY
+    selection.
+  - Undo/redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z): typing undoes a word at a time, a run of
+    Backspace or Delete in one step, Replace all and block indenting in one step.
+  - Enter keeps the indentation of the line. Tab inserts a tab or spaces up to the next tab
+    stop; with several lines selected Tab/Shift+Tab indent/unindent them. Backspace in
+    leading spaces goes back to the previous tab stop.
+  - Ctrl+Backspace/Delete delete a word.
+  - IME: the composition is drawn at the cursor and only becomes text when committed.
+  - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is).
+- **Find and replace** (Ctrl+F / Ctrl+H, a bar at the bottom):
+  - Match case, whole word, regular expression ([`regex`](https://docs.rs/regex) syntax,
+    `^`/`$` match at line breaks, `$1`/`${name}` in the replacement).
+  - All matches are highlighted; "n of m" shows where the selection is. Enter / F3 next,
+    Shift+Enter / Shift+F3 previous, both wrap around. Esc closes the bar.
+  - Replace replaces the selected match and moves to the next; Replace all is one undo step.
+  - The selection (if on one line) becomes the query when the bar opens.
+- **Go to line** (Ctrl+G).
+- **Status bar**: Ln/Col, selection length (and lines), zoom, Read-only, line endings (LF,
+  CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, and a spinner while files are being read.
+- **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
+  empty tab that's created on save.
+- **Settings** (gear icon): theme (System/Light/Dark, System follows the desktop live through
+  the XDG portal), font size 8–32, tab width 2/4/8, indent with spaces or tabs. Saved to
+  `$XDG_CONFIG_HOME/mi-noter/settings` as `theme`, `font_size`, `tab_width` and
+  `insert_spaces` lines.
 
-## Design decisions
+## Build and run
 
-- **Own editor widget on a rope ([`ropey`](https://crates.io/crates/ropey)), not egui's
-  `TextEdit`.** `TextEdit` lays out and hashes the whole text on every change and can't cope
-  with big files. Our widget lays out only the visible lines.
-- **Performance goals:** large files, highlighting all search matches, and a fast find in
-  files (on a worker thread, cancellable, streaming results).
-- **Never block the UI:** all file I/O runs off the UI thread.
-- **Safe save:** write a temp file and rename it over the original, keep its permissions,
-  and follow symlinks (never replace a link with a plain file).
-- **File dialogs:** the XDG portal FileChooser over zbus (no GTK, so KDE shows its native
-  dialog), plus a small in-app path box as fallback for desktops without a portal (bare
-  i3/sway).
-- **Encodings:** UTF-8 (with or without BOM) is edited; line endings (LF/CRLF) are kept on
-  save. A file that isn't valid UTF-8 opens read-only with a warning, never silently changed.
-- **Shared code:** the portal theme watcher, settings load/save, atomic save and the
-  settings gear/modal are used by mi-tasker too, so they move into `mi-kit` when mi-noter
-  needs them.
-- **Out of scope:** hot exit / session restore, printing, spell check, plugins.
+From the workspace root:
 
-## Planned layout
+```sh
+cargo run -p mi-noter -- file.txt      # debug
+cargo build --release -p mi-noter      # -> target/release/mi-noter
+cargo install --path mi-noter          # -> ~/.cargo/bin/mi-noter
+```
+
+`install.sh` also writes a `.desktop` entry with `MimeType=text/plain` and `%F`, so mi-noter
+shows up under "Open with" for text files. Publishing a release is covered in
+[release.md](../../docs/release.md).
+
+## Layout
 
 | File | Role |
 |---|---|
-| `main.rs` | Window, tabs, menus, shortcuts, status bar |
-| `settings.rs` | Theme, font size, tab width, spaces vs tabs |
-| `doc.rs` | One document: rope, path, line endings, encoding, unsaved flag, undo |
-| `editor.rs` | The editor widget |
-| `find.rs` | Find/Replace |
-| `files.rs` | Background load/save, safe save, portal dialogs |
+| `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, Go to line, path box, settings modal |
+| `doc.rs` | `Doc`: rope, path, line ending, BOM, read-only reason, selection, undo/redo groups and the saved state |
+| `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
+| `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
+| `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `decode`/`encode` (BOM, CRLF, UTF-8 check) |
+| `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
+| `settings.rs` | `Settings`: load, parse, save |
+
+Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
+`write_atomic`, the gear button and settings modal.
+
+## Design notes
+
+- **Own editor widget on a rope** ([`ropey`](https://docs.rs/ropey)), not egui's `TextEdit`,
+  which lays out and hashes the whole text on every change. Only the visible lines are laid
+  out (egui caches each line's galley), so a frame costs the same for a 10-line file and a
+  2-million-line one (measured: about 0.2 ms per frame while typing in a 116 MB file, release
+  build).
+  - The text is stored with `\n` only. ropey is built without `unicode_lines`, so `\n` is the
+    only line break and a lone `\r` stays an ordinary character.
+  - Tabs are expanded to spaces for display; `display_col`/`char_col` map between chars and
+    columns, and egui's galley gives the x of each column (so wide characters are right).
+  - The horizontal scroll range is the widest line seen so far (measured on load, then
+    widened as lines are drawn); it doesn't shrink until the file is reopened.
+  - All tabs share one widget id, so the keyboard focus stays on the editor when switching
+    tabs; each tab keeps its own scroll position.
+- **Undo** records each edit as (position, removed text, inserted text) in groups. A document
+  is unsaved when the top undo group isn't the one that was on top when it was last saved, so
+  undoing back to the saved text clears the ●. Typing never merges into the saved group.
+- **Never block the UI.** Reading, saving, the file dialogs and the search for all matches
+  run on background threads. Saving takes a snapshot of the rope (cloning is O(1)), so editing
+  can go on meanwhile; the save marks the document saved only for that snapshot.
+- **Search** reruns whenever the text or the query changes, cancelling the previous run;
+  stale highlights stay up until the new results arrive. Next/Previous and Replace wait until
+  the results match the current text, so they never act on old positions.
+- **Safe save** (`mi_kit::fs::write_atomic`): temp file + fsync + rename, keeping the
+  permissions and group; symlinks are followed so they stay links; files with other hard
+  links, other owners, or in folders we can't create files in are written in place instead.
+- **Encodings:** UTF-8 with or without BOM is edited. A file that isn't valid UTF-8 is shown
+  with replacement characters and opened read-only (no edits, no save), so it's never
+  silently changed.
+- **File dialogs** go through the XDG portal, so KDE and GNOME show their own dialog without
+  GTK. If the portal isn't there (bare i3/sway), a small in-app box asks for the path.
+- **Fonts:** eframe's system font fallback provides glyphs (CJK, Arabic…) that egui's built-in
+  fonts lack.
 
 ## Development
 
 Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
+
+- The editor tests in `editor.rs` drive the real widget in a headless `egui::Context` with
+  raw input events (typing, keys, clicks, IME), so input handling is tested without a window.
+- `main.rs` tests cover the close/quit queue and a real save to a file under `/tmp`.
+- For visual checks, follow the self-screenshot recipe in mi-tasker's
+  [docs](../../mi-tasker/docs/README.md#development).
+
+## Known limitations
+
+Marked `shortcut:` in the code:
+- Lines are laid out whole, so a single huge line (minified files) is slow to draw.
+- The file dialog isn't attached to the window (eframe doesn't expose its handle).
+
+Also:
+- A file with mixed line endings is saved with the majority ending everywhere (the status bar
+  says so).
+- Each launch is its own window; opening a file from the file manager doesn't add a tab to a
+  running mi-noter.
+- Not yet (see [TODO.md](TODO.md)): syntax highlighting, find in files, reloading files
+  changed on disk, word wrap, recent files, other encodings.

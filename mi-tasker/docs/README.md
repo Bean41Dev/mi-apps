@@ -67,8 +67,8 @@ The release profile strips symbols to keep the download small. The workspace `Ca
 
 | File | Role |
 |---|---|
-| `main.rs` | App shell: tabs, gear button, Settings modal, system theme watcher (portal `SettingChanged`) |
-| `settings.rs` | `Settings` (atomics, shared via `Arc`), load and save (temp file + rename), `history_span` |
+| `main.rs` | App shell: tabs, Settings modal contents |
+| `settings.rs` | `Settings` (refresh atomic + `Arc<Theme>`, shared via `Arc`), parse and save, `history_span` |
 | `sampler.rs` | One background thread that samples everything each interval into `Arc<Mutex<Stats>>`; `HISTORY = 60` |
 | `cpu.rs`, `memory.rs`, `disk.rs`, `net.rs`, `gpu.rs` | Readers for each resource, plus their histories |
 | `procs.rs` | Per-process scan (CPU, PSS/RSS, disk I/O, cmdline), `details(pid)`, `exe_path(pid)` |
@@ -91,13 +91,14 @@ The release profile strips symbols to keep the download small. The workspace `Ca
   - Detail panes re-read at most once a second, not on every frame.
 - **Refresh interval:** graphs always keep 60 samples, so their time span follows the interval (30 s to 5 min). A new interval takes effect after the current wait.
 - **No new dependencies for small things:** settings are a plain key=value file, dates are formatted with `libc::localtime_r`, and the gear icon is drawn with egui shapes rather than taken from a font.
+- **Shared with other apps (`mi-kit`):** theme choice and the portal theme watcher (`theme`), the settings file path, load and save (`config`, saved with `fs::write_atomic`), the gear button and Settings modal frame (`widgets`).
 - **egui 0.38:** see the API notes in the workspace [AGENTS.md](../../AGENTS.md).
 - **Interaction:** `selectable_labels` is off globally so whole table rows are clickable.
 
 ## Development
 
 After every change, run the workspace checks from [AGENTS.md](../../AGENTS.md) (mi-tasker has
-38 tests).
+37 tests; mi-kit's own tests cover the theme and settings file code).
 
 **Visual checks:**
 1. Temporarily make the app open on the screen you want to see, e.g. change `#[default]` on `Tab`, or set `selected: Resource::Gpu(0)` in `usage.rs`.

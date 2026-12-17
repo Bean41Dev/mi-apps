@@ -1,22 +1,52 @@
 # mi-noter
 
-A fast, native text editor for Linux, inspired by Notepad++.
+A fast, native text editor for Linux, inspired by Notepad++. Opens big files instantly and
+stays responsive while you edit them.
 
-**Not usable yet:** so far it only opens an empty window. The plan is in
-[docs/todo.md](docs/todo.md).
+## Features
 
-## Build from source
+- **Tabs**: open several files; a ● marks unsaved changes, and closing or quitting asks
+  before anything is lost.
+- **Editing**: line numbers, current-line highlight, mouse and keyboard selection, clipboard,
+  undo/redo (a word at a time), automatic indentation, Tab/Shift+Tab to indent selected
+  lines, and input methods for languages like Japanese or Chinese.
+- **Find and replace** (Ctrl+F / Ctrl+H): match case, whole word, regular expressions with
+  `$1` groups in replacements, all matches highlighted, replace one or all.
+- **Go to line** (Ctrl+G) and **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0).
+- **Keeps your files as they were**: LF or CRLF line endings and a UTF-8 byte order mark are
+  kept on save, permissions and symlinks too. Files that aren't UTF-8 open read-only rather
+  than being changed.
+- **Settings**: light, dark or system theme, font size, tab width, spaces or tabs.
+
+## Install
+
+On x86_64 Linux, this installs (or updates to) the latest release in `~/.local/bin` and adds
+it to your app menu and to "Open with" for text files:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Bean41Dev/mi-apps/main/mi-noter/install.sh | sh
+```
+
+To uninstall, delete `~/.local/bin/mi-noter` and `~/.local/share/applications/mi-noter.desktop`
+(and `~/.config/mi-noter` for the settings).
+
+### From source
 
 You need a [Rust toolchain](https://rustup.rs). Then, from the root of the
 [mi-apps](https://github.com/Bean41Dev/mi-apps) repository:
 
 ```sh
-cargo run -p mi-noter
+cargo install --path mi-noter
+mi-noter file.txt
 ```
+
+Settings are saved to `~/.config/mi-noter/settings`.
 
 ## More
 
-The [detailed notes](docs/README.md) cover the design and the code layout.
+The [detailed notes](docs/README.md) cover how it works, the code layout, design decisions
+and known limitations; [TODO.md](docs/TODO.md) has what's planned next and the
+[changelog](docs/CHANGELOG.md) what changed in each version.
 
 ## License
 

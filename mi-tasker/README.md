@@ -56,7 +56,8 @@ Settings are saved to `~/.config/mi-tasker/settings`.
 ## More
 
 The [detailed notes](docs/README.md) cover how each feature works, the code layout, design
-decisions, development checks and known limitations.
+decisions, development checks and known limitations. What changed in each version is in the
+[changelog](docs/CHANGELOG.md).
 
 ## License
 

@@ -1,6 +1,28 @@
-use eframe::egui;
+mod doc;
+mod editor;
+mod files;
+mod find;
+mod portal;
+mod settings;
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use mi_kit::theme::{self, ThemeChoice};
+use mi_kit::widgets;
+
+use doc::{Doc, Selection};
+use files::{Done, Jobs, Pick};
+use find::{Action, FindBar};
+use settings::{FONT_SIZES, Settings, TAB_WIDTHS};
 
 fn main() -> eframe::Result {
+    let paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter_map(|p| std::path::absolute(p).ok())
+        .collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("mi-noter")
@@ -9,13 +31,958 @@ fn main() -> eframe::Result {
             .with_min_inner_size([480.0, 320.0]),
         ..Default::default()
     };
-    eframe::run_native("mi-noter", options, Box::new(|_cc| Ok(Box::new(App))))
+    eframe::run_native(
+        "mi-noter",
+        options,
+        Box::new(|cc| {
+            let settings = Settings::load();
+            // Light/Dark apply now; System waits for the portal below (egui's default meanwhile).
+            settings.theme.apply(&cc.egui_ctx);
+            theme::follow_system(&cc.egui_ctx, Arc::clone(&settings.theme));
+            // Ctrl+plus/minus zoom the text, not the whole window.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), settings, paths)))
+        }),
+    )
 }
 
-struct App;
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Close,
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Find,
+    Replace,
+    FindNext,
+    FindPrevious,
+    GoToLine,
+    NextTab,
+    PreviousTab,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
+const CMD: Modifiers = Modifiers::COMMAND;
+const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+/// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
+/// variants come first. Undo, clipboard and Select All are keys of the editor itself.
+const SHORTCUTS: [(Modifiers, Key, Command); 19] = [
+    (CMD_SHIFT, Key::S, Command::SaveAs),
+    (CMD_SHIFT, Key::Tab, Command::PreviousTab),
+    (Modifiers::SHIFT, Key::F3, Command::FindPrevious),
+    (CMD, Key::N, Command::New),
+    (CMD, Key::O, Command::Open),
+    (CMD, Key::S, Command::Save),
+    (CMD, Key::W, Command::Close),
+    (CMD, Key::Q, Command::Quit),
+    (CMD, Key::F, Command::Find),
+    (CMD, Key::H, Command::Replace),
+    (CMD, Key::G, Command::GoToLine),
+    (Modifiers::NONE, Key::F3, Command::FindNext),
+    (CMD, Key::Tab, Command::NextTab),
+    (CMD, Key::PageDown, Command::NextTab),
+    (CMD, Key::PageUp, Command::PreviousTab),
+    (CMD, Key::Plus, Command::ZoomIn),
+    (CMD, Key::Equals, Command::ZoomIn),
+    (CMD, Key::Minus, Command::ZoomOut),
+    (CMD, Key::Num0, Command::ZoomReset),
+];
+
+struct Tab {
+    id: u64,
+    doc: Doc,
+    view: editor::View,
+    /// Numbers "Untitled N" until it has a file.
+    untitled: usize,
+    /// Saving, or waiting for a Save As dialog.
+    busy: bool,
+}
+
+impl Tab {
+    fn title(&self) -> String {
+        match &self.doc.path {
+            Some(path) => path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            None => format!("Untitled {}", self.untitled),
+        }
+    }
+}
+
+/// One editor widget id for all tabs, so the keyboard focus stays on it when switching tabs.
+fn editor_id() -> egui::Id {
+    egui::Id::unique("editor")
+}
+
+struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+    untitled: usize,
+    jobs: Jobs,
+    settings: Settings,
+    settings_open: bool,
+    /// Ctrl+wheel and Ctrl+plus/minus; reset by Ctrl+0, not saved.
+    zoom: f32,
+    find: FindBar,
+    /// Next or Previous asked for before the search had caught up with the text.
+    pending_step: Option<bool>,
+    /// The Go to line box, with what's typed in it.
+    goto: Option<String>,
+    /// Tabs waiting to close, in order; the first may be asking about unsaved changes.
+    closing: VecDeque<u64>,
+    /// Close the window once `closing` is done.
+    quitting: bool,
+    /// Everything is saved or discarded: let the window close.
+    quit_now: bool,
+    /// The tab whose unsaved changes the user is being asked about.
+    asking: Option<u64>,
+    errors: VecDeque<String>,
+    /// No file dialog portal: ask for a path in the app instead.
+    path_box: Option<(Pick, String)>,
+    /// Files being read.
+    loading: usize,
+    /// Files named on the command line: open an empty document if they don't exist yet.
+    create_missing: HashSet<PathBuf>,
+    window_title: String,
+}
+
+impl App {
+    fn new(ctx: egui::Context, settings: Settings, paths: Vec<PathBuf>) -> Self {
+        let mut app = Self {
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            untitled: 0,
+            jobs: Jobs::new(ctx),
+            settings,
+            settings_open: false,
+            zoom: 1.0,
+            find: FindBar::default(),
+            pending_step: None,
+            goto: None,
+            closing: VecDeque::new(),
+            quitting: false,
+            quit_now: false,
+            asking: None,
+            errors: VecDeque::new(),
+            path_box: None,
+            loading: 0,
+            create_missing: HashSet::new(),
+            window_title: String::new(),
+        };
+        app.add_tab(Doc::new(None), 0);
+        for path in paths {
+            app.create_missing.insert(path.clone());
+            app.open_path(path);
+        }
+        app
+    }
+
+    fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    fn index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Opens `doc` in a new tab, or in place of a fresh empty "Untitled" one.
+    fn add_tab(&mut self, doc: Doc, max_cols: usize) {
+        let untitled = if doc.path.is_none() {
+            self.untitled += 1;
+            self.untitled
+        } else {
+            0
+        };
+        let tab = Tab {
+            id: self.next_id,
+            doc,
+            view: editor::View::new(max_cols),
+            untitled,
+            busy: false,
+        };
+        self.next_id += 1;
+        match self.tabs.get(self.active) {
+            Some(t) if t.doc.is_pristine() && !t.busy && tab.doc.path.is_some() => {
+                self.tabs[self.active] = tab;
+            }
+            _ => {
+                self.tabs.push(tab);
+                self.active = self.tabs.len() - 1;
+            }
+        }
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.doc.path.as_ref() == Some(&path))
+        {
+            self.active = i;
+            return;
+        }
+        self.loading += 1;
+        self.jobs.load(path);
+    }
+
+    fn save(&mut self, id: u64, save_as: bool) {
+        let Some(i) = self.index(id) else { return };
+        let tab = &mut self.tabs[i];
+        // A read-only document shows lossy text; saving it would change the file.
+        if tab.busy || tab.doc.read_only.is_some() {
+            return;
+        }
+        tab.busy = true;
+        let doc = &tab.doc;
+        match &doc.path {
+            Some(path) if !save_as => {
+                let rope = doc.rope.clone();
+                self.jobs
+                    .save(id, path.clone(), rope, doc.eol, doc.bom, doc.state());
+            }
+            path => {
+                let folder = files::dialog_folder(path.as_deref());
+                self.jobs.pick(Pick::SaveAs(id), folder, tab.title());
+            }
+        }
+    }
+
+    fn close(&mut self, id: u64) {
+        if !self.closing.contains(&id) {
+            self.closing.push_back(id);
+        }
+    }
+
+    fn stop_closing(&mut self) {
+        self.closing.clear();
+        self.quitting = false;
+    }
+
+    fn remove_tab(&mut self, i: usize) {
+        self.tabs.remove(i);
+        if i < self.active || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        // Always one tab, even while quitting: the window closes right after.
+        if self.tabs.is_empty() {
+            self.add_tab(Doc::new(None), 0);
+        }
+    }
+
+    /// Closes the queued tabs that can close; stops at one that is saving or has unsaved
+    /// changes (and asks about it).
+    fn process_closing(&mut self, ctx: &egui::Context) {
+        while let Some(&id) = self.closing.front() {
+            let Some(i) = self.index(id) else {
+                self.closing.pop_front();
+                continue;
+            };
+            if self.tabs[i].busy {
+                return;
+            }
+            if self.tabs[i].doc.is_dirty() {
+                if self.asking.is_none() {
+                    self.asking = Some(id);
+                    self.active = i;
+                }
+                return;
+            }
+            self.remove_tab(i);
+            self.closing.pop_front();
+        }
+        if self.quitting {
+            self.quit_now = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    /// The answer to "Save changes?": save, don't save, or (None) cancel closing.
+    fn answer_unsaved(&mut self, id: u64, save: Option<bool>) {
+        self.asking = None;
+        match save {
+            Some(true) => self.save(id, false),
+            Some(false) => {
+                if let Some(i) = self.index(id) {
+                    self.remove_tab(i);
+                }
+            }
+            None => self.stop_closing(),
+        }
+    }
+
+    fn finished_jobs(&mut self) {
+        let done: Vec<Done> = self.jobs.finished().collect();
+        for done in done {
+            match done {
+                Done::Loaded { path, result } => {
+                    self.loading -= 1;
+                    let create = self.create_missing.remove(&path);
+                    match result {
+                        Ok(_) | Err(_)
+                            if self.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&path)) => {}
+                        Ok(loaded) => {
+                            let max_cols = loaded.max_cols;
+                            self.add_tab(Doc::from_loaded(loaded), max_cols);
+                        }
+                        Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+                            self.add_tab(Doc::new(Some(path)), 0);
+                        }
+                        Err(e) => self
+                            .errors
+                            .push_back(format!("Couldn't open {}:\n{e}", path.display())),
+                    }
+                }
+                Done::Saved {
+                    tab,
+                    path,
+                    state,
+                    result,
+                } => {
+                    let Some(i) = self.index(tab) else { continue };
+                    let tab = &mut self.tabs[i];
+                    tab.busy = false;
+                    match result {
+                        Ok(()) if tab.doc.path.as_ref() == Some(&path) => tab.doc.mark_saved(state),
+                        Ok(()) => {}
+                        Err(e) => {
+                            self.errors
+                                .push_back(format!("Couldn't save {}:\n{e}", path.display()));
+                            self.stop_closing();
+                        }
+                    }
+                }
+                Done::Picked { pick, result } => self.picked(pick, result),
+            }
+        }
+    }
+
+    fn picked(&mut self, pick: Pick, result: zbus::Result<Option<Vec<PathBuf>>>) {
+        if let Pick::SaveAs(id) = pick
+            && let Some(i) = self.index(id)
+        {
+            self.tabs[i].busy = false;
+        }
+        match (pick, result) {
+            (Pick::Open, Ok(Some(paths))) => paths.into_iter().for_each(|p| self.open_path(p)),
+            (Pick::SaveAs(id), Ok(Some(paths))) => {
+                if let (Some(i), Some(path)) = (self.index(id), paths.into_iter().next()) {
+                    self.tabs[i].doc.path = Some(path);
+                    self.save(id, false);
+                }
+            }
+            (Pick::Open, Ok(None)) => {}
+            (Pick::SaveAs(_), Ok(None)) => self.stop_closing(),
+            (pick, Err(_)) => {
+                let suggestion = match pick {
+                    Pick::Open => files::dialog_folder(self.tab().doc.path.as_deref()),
+                    Pick::SaveAs(id) => self.index(id).map(|i| {
+                        let tab = &self.tabs[i];
+                        tab.doc.path.clone().unwrap_or_else(|| {
+                            files::dialog_folder(None)
+                                .unwrap_or_default()
+                                .join(tab.title())
+                        })
+                    }),
+                };
+                let text = suggestion
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                if let Pick::SaveAs(id) = pick
+                    && let Some(i) = self.index(id)
+                {
+                    self.tabs[i].busy = true;
+                }
+                self.path_box = Some((pick, text));
+            }
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, command: Command) {
+        let id = self.tab().id;
+        match command {
+            Command::New => self.add_tab(Doc::new(None), 0),
+            Command::Open => {
+                let folder = files::dialog_folder(self.tab().doc.path.as_deref());
+                self.jobs.pick(Pick::Open, folder, String::new());
+            }
+            Command::Save => self.save(id, false),
+            Command::SaveAs => self.save(id, true),
+            Command::Close => self.close(id),
+            Command::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Command::Undo | Command::Redo => {
+                let tab = self.tab_mut();
+                if command == Command::Undo {
+                    tab.doc.undo();
+                } else {
+                    tab.doc.redo();
+                }
+                tab.view.reveal();
+            }
+            Command::Cut => editor::cut(ctx, &mut self.tabs[self.active].doc),
+            Command::Copy => editor::copy(ctx, &self.tab().doc),
+            Command::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Command::SelectAll => editor::select_all(&mut self.tab_mut().doc),
+            Command::Find | Command::Replace => {
+                let tab = &self.tabs[self.active];
+                self.find.open(&tab.doc, command == Command::Replace);
+            }
+            Command::FindNext | Command::FindPrevious if !self.find.open => {
+                self.find.open(&self.tabs[self.active].doc, false);
+            }
+            Command::FindNext => self.pending_step = Some(true),
+            Command::FindPrevious => self.pending_step = Some(false),
+            Command::GoToLine => self.goto = Some(String::new()),
+            Command::NextTab => self.active = (self.active + 1) % self.tabs.len(),
+            Command::PreviousTab => {
+                self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+            }
+            Command::ZoomIn => self.zoom *= 1.1,
+            Command::ZoomOut => self.zoom /= 1.1,
+            Command::ZoomReset => self.zoom = 1.0,
+        }
+    }
+
+    fn font_size(&self) -> f32 {
+        (self.settings.font_size * self.zoom).clamp(6.0, 72.0)
+    }
+
+    fn modal_open(&self) -> bool {
+        self.asking.is_some()
+            || self.goto.is_some()
+            || self.path_box.is_some()
+            || self.settings_open
+            || !self.errors.is_empty()
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut command = None;
+        let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Command| {
+            if ui
+                .add(egui::Button::new(label).shortcut_text(keys))
+                .clicked()
+            {
+                command = Some(c);
+            }
+        };
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                item(ui, "New", "Ctrl+N", Command::New);
+                item(ui, "Open…", "Ctrl+O", Command::Open);
+                item(ui, "Save", "Ctrl+S", Command::Save);
+                item(ui, "Save As…", "Ctrl+Shift+S", Command::SaveAs);
+                item(ui, "Close", "Ctrl+W", Command::Close);
+                ui.separator();
+                item(ui, "Quit", "Ctrl+Q", Command::Quit);
+            });
+            ui.menu_button("Edit", |ui| {
+                item(ui, "Undo", "Ctrl+Z", Command::Undo);
+                item(ui, "Redo", "Ctrl+Y", Command::Redo);
+                ui.separator();
+                item(ui, "Cut", "Ctrl+X", Command::Cut);
+                item(ui, "Copy", "Ctrl+C", Command::Copy);
+                item(ui, "Paste", "Ctrl+V", Command::Paste);
+                item(ui, "Select All", "Ctrl+A", Command::SelectAll);
+                ui.separator();
+                item(ui, "Find…", "Ctrl+F", Command::Find);
+                item(ui, "Replace…", "Ctrl+H", Command::Replace);
+                item(ui, "Go to Line…", "Ctrl+G", Command::GoToLine);
+            });
+            ui.menu_button("View", |ui| {
+                item(ui, "Zoom In", "Ctrl++", Command::ZoomIn);
+                item(ui, "Zoom Out", "Ctrl+-", Command::ZoomOut);
+                item(ui, "Reset Zoom", "Ctrl+0", Command::ZoomReset);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
+                    self.settings_open = true;
+                }
+                ui.label(
+                    egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                        .small()
+                        .weak(),
+                );
+            });
+        });
+        command
+    }
+
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let (mut activate, mut close) = (None, None);
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    let dot = if tab.doc.is_dirty() { "● " } else { "" };
+                    let label =
+                        ui.selectable_label(i == self.active, format!("{dot}{}", tab.title()));
+                    let label = match &tab.doc.path {
+                        Some(path) => label.on_hover_text(path.display().to_string()),
+                        None => label,
+                    };
+                    if label.clicked() {
+                        activate = Some(i);
+                    }
+                    let x = ui.add(egui::Button::new("✕").small().frame(false));
+                    if label.middle_clicked() || x.on_hover_text("Close (Ctrl+W)").clicked() {
+                        close = Some(tab.id);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        });
+        if let Some(i) = activate {
+            self.active = i;
+        }
+        if let Some(id) = close {
+            self.close(id);
+        }
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        let doc = &self.tab().doc;
+        ui.horizontal(|ui| {
+            let (line, col) = editor::line_col(doc);
+            ui.label(format!("Ln {line}, Col {col}"));
+            if !doc.sel.is_empty() {
+                let range = doc.sel.range();
+                let lines =
+                    doc.rope.char_to_line(range.end) - doc.rope.char_to_line(range.start) + 1;
+                ui.separator();
+                ui.label(if lines > 1 {
+                    format!("Sel {} ({lines} lines)", range.len())
+                } else {
+                    format!("Sel {}", range.len())
+                });
+            }
+            if self.loading > 0 {
+                ui.separator();
+                ui.spinner();
+                ui.label("Opening…");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(if doc.bom { "UTF-8 BOM" } else { "UTF-8" });
+                ui.separator();
+                if doc.mixed_eol {
+                    ui.label(format!("Mixed → {}", doc.eol.label()))
+                        .on_hover_text(format!(
+                            "The file mixes line endings; saving writes {} everywhere.",
+                            doc.eol.label()
+                        ));
+                } else {
+                    ui.label(doc.eol.label());
+                }
+                if (self.zoom - 1.0).abs() > 0.01 {
+                    ui.separator();
+                    ui.label(format!("{:.0}%", self.zoom * 100.0));
+                }
+                if doc.read_only.is_some() {
+                    ui.separator();
+                    ui.colored_label(ui.visuals().warn_fg_color, "Read-only");
+                }
+            });
+        });
+    }
+
+    fn modals(&mut self, ctx: &egui::Context) {
+        if let Some(error) = self.errors.front() {
+            let modal = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(error);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.button("OK").clicked()
+                })
+                .inner
+            });
+            if modal.inner || modal.should_close() {
+                self.errors.pop_front();
+            }
+            return;
+        }
+
+        if let Some(id) = self.asking {
+            let title = self
+                .index(id)
+                .map(|i| self.tabs[i].title())
+                .unwrap_or_default();
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("Save changes to {title}?")).strong());
+                ui.label("Your changes are lost if you don't save them.");
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(None);
+                    }
+                    if ui.button("Don't Save").clicked() {
+                        answer = Some(Some(false));
+                    }
+                    if ui.button("Save").clicked() {
+                        answer = Some(Some(true));
+                    }
+                });
+            });
+            if let Some(answer) = answer.or(modal.should_close().then_some(None)) {
+                self.answer_unsaved(id, answer);
+            }
+            return;
+        }
+
+        if let Some((pick, text)) = &mut self.path_box {
+            let pick = *pick;
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::unique("path_box")).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    egui::RichText::new(if pick == Pick::Open {
+                        "Open file"
+                    } else {
+                        "Save as"
+                    })
+                    .strong(),
+                );
+                let field = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                field.request_focus();
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.weak("No file dialog is available on this desktop; type the full path.");
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(None);
+                    }
+                    if ui.button("OK").clicked() || entered {
+                        answer = Some(Some(PathBuf::from(text.trim())));
+                    }
+                });
+            });
+            let answer = answer.or(modal.should_close().then_some(None));
+            if let Some(answer) = answer {
+                self.path_box = None;
+                let path = answer
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .and_then(|p| std::path::absolute(p).ok());
+                self.picked(pick, Ok(path.map(|p| vec![p])));
+            }
+            return;
+        }
+
+        if let Some(text) = &mut self.goto {
+            let lines = self.tabs[self.active].doc.rope.len_lines();
+            let mut done = None;
+            let modal = egui::Modal::new(egui::Id::unique("goto")).show(ctx, |ui| {
+                ui.label(egui::RichText::new("Go to line").strong());
+                let field = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text(format!("1 – {lines}"))
+                        .desired_width(160.0),
+                );
+                field.request_focus();
+                if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    done = Some(text.trim().parse::<usize>().ok());
+                }
+            });
+            if done.is_some() || modal.should_close() {
+                self.goto = None;
+                if let Some(Some(line)) = done {
+                    let tab = &mut self.tabs[self.active];
+                    editor::go_to_line(&mut tab.doc, &mut tab.view, line.saturating_sub(1));
+                }
+            }
+            return;
+        }
+
+        if self.settings_open {
+            let s = &mut self.settings;
+            let mut changed = false;
+            self.settings_open = widgets::settings_modal(ctx, |ui| {
+                egui::Grid::new("settings_grid")
+                    .num_columns(2)
+                    .spacing([20.0, 12.0])
+                    .show(ui, |ui| {
+                        ui.label("Theme");
+                        ui.horizontal(|ui| {
+                            for choice in ThemeChoice::ALL {
+                                if ui
+                                    .selectable_label(s.theme.choice() == choice, choice.label())
+                                    .clicked()
+                                {
+                                    s.set_theme(ui.ctx(), choice);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Font size");
+                        let slider =
+                            ui.add(egui::Slider::new(&mut s.font_size, FONT_SIZES).step_by(1.0));
+                        changed |= slider.drag_stopped() || (slider.changed() && !slider.dragged());
+                        ui.end_row();
+                        ui.label("Tab width");
+                        ui.horizontal(|ui| {
+                            for w in TAB_WIDTHS {
+                                changed |= ui
+                                    .selectable_value(&mut s.tab_width, w, w.to_string())
+                                    .clicked();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Indent with");
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .selectable_value(&mut s.insert_spaces, true, "Spaces")
+                                .clicked();
+                            changed |= ui
+                                .selectable_value(&mut s.insert_spaces, false, "Tabs")
+                                .clicked();
+                        });
+                        ui.end_row();
+                    });
+            });
+            if changed {
+                s.save();
+            }
+        }
+    }
+}
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |_ui| {});
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quit_now
+            && self.tabs.iter().any(|t| t.doc.is_dirty() || t.busy)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quitting = true;
+            self.closing = self.tabs.iter().map(|t| t.id).collect();
+        }
+        self.finished_jobs();
+
+        let modal = self.modal_open();
+        let menu = egui::Panel::top("menu")
+            .show(ui, |ui| self.menu_bar(ui))
+            .inner;
+        if modal {
+            ctx.memory_mut(|m| m.surrender_focus(editor_id()));
+        } else {
+            let mut commands: Vec<Command> = ctx.input_mut(|i| {
+                SHORTCUTS
+                    .iter()
+                    .filter(|(mods, key, _)| {
+                        i.consume_shortcut(&KeyboardShortcut::new(*mods, *key))
+                    })
+                    .map(|&(_, _, c)| c)
+                    .collect()
+            });
+            if self.find.open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.find.open = false;
+            }
+            let zoom = ctx.input(|i| i.zoom_delta());
+            if zoom != 1.0 {
+                self.zoom *= zoom;
+            }
+            commands.extend(menu);
+            for command in commands {
+                self.run(&ctx, command);
+            }
+        }
+        egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+
+        let tab = &mut self.tabs[self.active];
+        let matches = self.find.matches(&ctx, tab.id, &tab.doc).to_vec();
+        let fresh = self.find.up_to_date(tab.id, &tab.doc);
+        if !self.find.open || self.find.query.text.is_empty() {
+            self.pending_step = None;
+        }
+        if let Some(forward) = self.pending_step
+            && fresh
+        {
+            self.pending_step = None;
+            if let Some(m) = find::step(&matches, tab.doc.sel, forward) {
+                tab.doc.sel = Selection {
+                    anchor: m.start,
+                    head: m.end,
+                };
+                tab.doc.break_undo_group();
+                tab.view.reveal();
+            }
+        }
+        if self.find.open {
+            let action = egui::Panel::bottom("find")
+                .show(ui, |ui| self.find.ui(ui, &tab.doc, &matches))
+                .inner;
+            match action {
+                Action::None => {}
+                Action::Next => self.pending_step = Some(true),
+                Action::Previous => self.pending_step = Some(false),
+                // Stale matches may point past the end of the text; the next step catches up.
+                Action::Replace => {
+                    if fresh {
+                        self.find.replace_one(&mut tab.doc, &matches);
+                    }
+                    self.pending_step = Some(true);
+                }
+                Action::ReplaceAll => {
+                    self.find.replace_all(&mut tab.doc);
+                    tab.view.reveal();
+                }
+                Action::Close => self.find.open = false,
+            }
+        }
+
+        let style = editor::Style {
+            font: egui::FontId::monospace(self.font_size()),
+            tab_width: self.settings.tab_width,
+            insert_spaces: self.settings.insert_spaces,
+        };
+        let tab = &mut self.tabs[self.active];
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                if let Some(reason) = &tab.doc.read_only {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {reason}"));
+                }
+                editor::show(
+                    ui,
+                    editor_id(),
+                    tab.id,
+                    &mut tab.doc,
+                    &mut tab.view,
+                    &style,
+                    &matches,
+                );
+            });
+        // Typing goes to the editor unless something else (the find field) has the focus.
+        if !modal && ctx.memory(|m| m.focused().is_none()) {
+            ctx.memory_mut(|m| m.request_focus(editor_id()));
+        }
+
+        self.modals(&ctx);
+        self.process_closing(&ctx);
+
+        let tab = self.tab();
+        let dot = if tab.doc.is_dirty() { "● " } else { "" };
+        let title = format!("{dot}{} – mi-noter", tab.title());
+        if title != self.window_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doc::EditKind;
+    use mi_kit::theme::Theme;
+
+    fn app() -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        // Built directly: `Settings::load` would read the real config file.
+        let settings = Settings {
+            theme: Arc::new(Theme::new(ThemeChoice::System)),
+            font_size: 14.0,
+            tab_width: 4,
+            insert_spaces: true,
+        };
+        (ctx.clone(), App::new(ctx, settings, Vec::new()))
+    }
+
+    fn quit(app: &mut App, ctx: &egui::Context) {
+        app.quitting = true;
+        app.closing = app.tabs.iter().map(|t| t.id).collect();
+        app.process_closing(ctx);
+    }
+
+    #[test]
+    fn quitting_asks_about_unsaved_tabs_and_cancel_keeps_them() {
+        let (ctx, mut app) = app();
+        app.add_tab(Doc::new(None), 0);
+        let dirty = app.tabs[1].id;
+        app.tabs[1].doc.replace(0..0, "x", EditKind::Typing);
+        app.active = 0;
+
+        quit(&mut app, &ctx);
+        assert_eq!(
+            app.asking,
+            Some(dirty),
+            "the clean tab closed, the dirty one asks"
+        );
+        assert_eq!(app.tabs.len(), 1);
+        assert!(!app.quit_now);
+
+        app.answer_unsaved(dirty, None);
+        app.process_closing(&ctx);
+        assert!(!app.quitting && !app.quit_now && app.asking.is_none());
+        assert_eq!(app.tabs[0].id, dirty, "Cancel keeps the unsaved tab");
+
+        quit(&mut app, &ctx);
+        app.answer_unsaved(dirty, Some(false));
+        app.process_closing(&ctx);
+        assert!(app.quit_now, "Don't Save lets the window close");
+        assert!(app.index(dirty).is_none());
+    }
+
+    #[test]
+    fn save_then_close_writes_the_file_and_closes_the_tab() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+
+        let (ctx, mut app) = app();
+        app.open_path(path.clone());
+        let wait = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+            for _ in 0..500 {
+                app.finished_jobs();
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("background job didn't finish");
+        };
+        wait(&mut app, &|a| a.loading == 0);
+        assert_eq!(
+            app.tabs.len(),
+            1,
+            "the file replaced the empty Untitled tab"
+        );
+        let id = app.tab().id;
+        assert_eq!(app.tab().doc.rope, "one\ntwo\n");
+
+        app.tab_mut().doc.replace(3..3, "!", EditKind::Typing);
+        app.close(id);
+        app.process_closing(&ctx);
+        assert_eq!(app.asking, Some(id));
+        app.answer_unsaved(id, Some(true));
+        wait(&mut app, &|a| !a.tabs.iter().any(|t| t.busy));
+        app.process_closing(&ctx);
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"one!\r\ntwo\r\n",
+            "CRLF kept"
+        );
+        assert!(app.index(id).is_none(), "closed once saved");
+        assert_eq!(app.tabs.len(), 1, "a fresh Untitled tab remains");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

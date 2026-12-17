@@ -1,0 +1,115 @@
+//! User settings, saved to `$XDG_CONFIG_HOME/mi-noter/settings` (key=value lines).
+
+use std::sync::Arc;
+
+use eframe::egui;
+use mi_kit::config;
+use mi_kit::theme::{Theme, ThemeChoice};
+
+const APP: &str = "mi-noter";
+
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+pub const TAB_WIDTHS: [usize; 3] = [2, 4, 8];
+
+pub struct Settings {
+    /// Shared with the desktop-theme watcher.
+    pub theme: Arc<Theme>,
+    pub font_size: f32,
+    pub tab_width: usize,
+    /// Tab key inserts spaces instead of a tab character.
+    pub insert_spaces: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct Values {
+    theme: ThemeChoice,
+    font_size: f32,
+    tab_width: usize,
+    insert_spaces: bool,
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let v = parse(&config::load_settings(APP));
+        Self {
+            theme: Arc::new(Theme::new(v.theme)),
+            font_size: v.font_size,
+            tab_width: v.tab_width,
+            insert_spaces: v.insert_spaces,
+        }
+    }
+
+    pub fn set_theme(&self, ctx: &egui::Context, choice: ThemeChoice) {
+        self.theme.set_choice(ctx, choice);
+        self.save();
+    }
+
+    /// Best effort: a failed save only means the choice isn't remembered next time.
+    pub fn save(&self) {
+        let text = format!(
+            "theme={}\nfont_size={}\ntab_width={}\ninsert_spaces={}\n",
+            self.theme.choice().key(),
+            self.font_size,
+            self.tab_width,
+            self.insert_spaces
+        );
+        config::save_settings(APP, &text);
+    }
+}
+
+/// Unknown keys and values (from older or newer versions) fall back to defaults.
+fn parse(text: &str) -> Values {
+    let mut v = Values {
+        theme: ThemeChoice::System,
+        font_size: 14.0,
+        tab_width: 4,
+        insert_spaces: true,
+    };
+    for (key, value) in config::entries(text) {
+        match key {
+            "theme" => v.theme = ThemeChoice::from_key(value).unwrap_or(v.theme),
+            "font_size" => {
+                v.font_size = value
+                    .parse()
+                    .ok()
+                    .filter(|s| FONT_SIZES.contains(s))
+                    .unwrap_or(v.font_size)
+            }
+            "tab_width" => {
+                v.tab_width = value
+                    .parse()
+                    .ok()
+                    .filter(|w| TAB_WIDTHS.contains(w))
+                    .unwrap_or(v.tab_width)
+            }
+            "insert_spaces" => v.insert_spaces = value.parse().unwrap_or(v.insert_spaces),
+            _ => {}
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_file_round_trip_and_bad_values() {
+        let saved = "theme=dark\nfont_size=18\ntab_width=8\ninsert_spaces=false\n";
+        assert_eq!(
+            parse(saved),
+            Values {
+                theme: ThemeChoice::Dark,
+                font_size: 18.0,
+                tab_width: 8,
+                insert_spaces: false
+            }
+        );
+        let defaults = parse("");
+        assert_eq!(
+            parse("font_size=1000\ntab_width=3\ninsert_spaces=maybe\ntheme=x\nnew=1\n"),
+            defaults,
+            "values the app doesn't offer fall back to defaults"
+        );
+    }
+}

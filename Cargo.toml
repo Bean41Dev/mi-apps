@@ -10,6 +10,9 @@ repository = "https://github.com/Bean41Dev/mi-apps"
 # One version of the egui stack for every app.
 [workspace.dependencies]
 eframe = "0.38.0"
+mi-kit = { path = "mi-kit" }
+rustix = { version = "1", default-features = false, features = ["std"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Full debug info of the egui/wgpu stack made each debug build ~500 MB. Keep line numbers in
 # backtraces for our code, none for dependencies.

@@ -15,7 +15,9 @@ menu entry, `~/.local/share/applications/<app>.desktop`, whose name matches the 
 
 ## Steps
 
-1. Bump `version` in `<app>/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and commit.
+1. Bump `version` in `<app>/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, rename
+   `## Unreleased` in `<app>/docs/CHANGELOG.md` to `## <version> (<date>)` (and start a new
+   empty `## Unreleased` above it), and commit.
 2. Push `main`.
 3. Run `./release.sh <app>`, e.g. `./release.sh mi-tasker`. It:
    - refuses to run with uncommitted changes or when the tag `<app>-v<version>` already exists;

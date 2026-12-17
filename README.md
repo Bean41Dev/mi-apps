@@ -5,7 +5,7 @@ Fast, native apps for Linux.
 | App | What it is |
 |---|---|
 | [mi-tasker](mi-tasker/README.md) | Task manager: usage graphs, processes, startup apps, services and disk space |
-| [mi-noter](mi-noter/README.md) | Text editor (in development, not released yet) |
+| [mi-noter](mi-noter/README.md) | Text editor inspired by Notepad++: tabs, find and replace with regex, fast with big files |
 
 Each app is installed and released on its own; see its README.
 

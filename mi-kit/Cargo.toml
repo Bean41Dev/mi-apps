@@ -8,3 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+eframe.workspace = true
+rustix = { workspace = true, features = ["process"] }
+zbus.workspace = true

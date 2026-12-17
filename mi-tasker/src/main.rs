@@ -20,9 +20,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
-use zbus::zvariant::OwnedValue;
+use mi_kit::theme::{self, ThemeChoice};
+use mi_kit::widgets;
 
-use settings::{REFRESH_CHOICES, Settings, ThemeChoice};
+use settings::{REFRESH_CHOICES, Settings};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -39,8 +40,8 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let settings = Arc::new(Settings::load());
             // Light/Dark apply now; System waits for the portal below (egui's default meanwhile).
-            settings.apply_theme(&cc.egui_ctx);
-            follow_system_theme(&cc.egui_ctx, Arc::clone(&settings));
+            settings.theme.apply(&cc.egui_ctx);
+            theme::follow_system(&cc.egui_ctx, Arc::clone(&settings.theme));
             // Selectable labels take the click (and show a text cursor), so table rows could
             // only be clicked between the words. Opt in per label where copying is useful.
             cc.egui_ctx
@@ -50,91 +51,9 @@ fn main() -> eframe::Result {
     )
 }
 
-const APPEARANCE: &str = "org.freedesktop.appearance";
-const COLOR_SCHEME: &str = "color-scheme";
-
-/// winit reports no system theme on Linux, so read it from the XDG desktop portal
-/// and keep following its SettingChanged signal on a background thread. `settings` decides
-/// whether the desktop's theme is used (choice "System") or only remembered.
-fn follow_system_theme(ctx: &egui::Context, settings: Arc<Settings>) {
-    let Ok(conn) = zbus::blocking::Connection::session() else {
-        return;
-    };
-    let Ok(portal) = zbus::blocking::Proxy::new(
-        &conn,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Settings",
-    ) else {
-        return;
-    };
-    // Subscribe before reading so a change in between isn't lost.
-    let changes = portal.receive_signal("SettingChanged");
-    let initial = portal
-        .call("ReadOne", &(APPEARANCE, COLOR_SCHEME))
-        .ok()
-        .and_then(theme_from);
-    settings.system_theme_changed(ctx, initial);
-    let Ok(changes) = changes else { return };
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        for msg in changes {
-            let Ok((namespace, key, value)) =
-                msg.body().deserialize::<(String, String, OwnedValue)>()
-            else {
-                continue;
-            };
-            if namespace == APPEARANCE && key == COLOR_SCHEME {
-                settings.system_theme_changed(&ctx, theme_from(value));
-            }
-        }
-    });
-}
-
-fn theme_from(color_scheme: OwnedValue) -> Option<egui::Theme> {
-    // 0 = no preference, 1 = prefer dark, 2 = prefer light
-    match u32::try_from(color_scheme).ok()? {
-        1 => Some(egui::Theme::Dark),
-        2 => Some(egui::Theme::Light),
-        _ => None,
-    }
-}
-
-/// A simple outline gear, drawn rather than taken from a font so it looks the same everywhere.
-fn gear_button(ui: &mut egui::Ui) -> egui::Response {
-    use std::f32::consts::{PI, TAU};
-    const SIZE: f32 = 18.0;
-    const TEETH: usize = 8;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::click());
-    let stroke = egui::Stroke::new(1.4, ui.style().interact(&response).fg_stroke.color);
-    let (center, outer, inner) = (rect.center(), SIZE * 0.48, SIZE * 0.36);
-    // Each tooth is a trapezoid: wide at the body, narrower at the tip.
-    let tip = PI / TEETH as f32 * 0.45;
-    let points = (0..TEETH)
-        .flat_map(|i| {
-            let a = i as f32 * TAU / TEETH as f32;
-            [
-                (a - tip * 1.4, inner),
-                (a - tip, outer),
-                (a + tip, outer),
-                (a + tip * 1.4, inner),
-            ]
-        })
-        .map(|(angle, r)| center + r * egui::vec2(angle.cos(), angle.sin()))
-        .collect();
-    let painter = ui.painter();
-    painter.add(egui::Shape::closed_line(points, stroke));
-    painter.circle_stroke(center, SIZE * 0.15, stroke);
-    response
-}
-
 /// The settings window; returns whether it stays open. Changes apply and save immediately.
 fn settings_modal(ctx: &egui::Context, settings: &Settings) -> bool {
-    let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.heading("Settings");
-        ui.add_space(10.0);
+    widgets::settings_modal(ctx, |ui| {
         egui::Grid::new("settings_grid")
             .num_columns(2)
             .spacing([20.0, 12.0])
@@ -143,7 +62,7 @@ fn settings_modal(ctx: &egui::Context, settings: &Settings) -> bool {
                 ui.horizontal(|ui| {
                     for choice in ThemeChoice::ALL {
                         if ui
-                            .selectable_label(settings.theme() == choice, choice.label())
+                            .selectable_label(settings.theme.choice() == choice, choice.label())
                             .clicked()
                         {
                             settings.set_theme(ui.ctx(), choice);
@@ -173,12 +92,7 @@ fn settings_modal(ctx: &egui::Context, settings: &Settings) -> bool {
             "Graphs show the last {}.",
             settings::history_span(settings.refresh())
         ));
-        ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui.button("Close").clicked();
-        });
-    });
-    !(close || modal.should_close())
+    })
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -237,7 +151,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Services, "Services");
                 ui.selectable_value(&mut self.tab, Tab::DiskSpace, "Disk space");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if gear_button(ui).on_hover_text("Settings").clicked() {
+                    if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
                         self.settings_open = true;
                     }
                     ui.label(

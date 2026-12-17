@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::{env, fs, thread};
 
-const MAX: usize = 10;
+/// The most the list can be set to keep (Settings > Recent files).
+pub const MAX: usize = 50;
 
 #[derive(Default)]
 pub struct Recent {
     paths: Vec<PathBuf>,
+    /// How many to keep; 0 keeps none.
+    limit: usize,
     /// None: not saved anywhere (tests).
     file: Option<PathBuf>,
     /// Counts changes, so a slow background save never overwrites a newer list.
@@ -20,17 +23,28 @@ pub struct Recent {
 }
 
 impl Recent {
-    pub fn load() -> Self {
+    pub fn load(limit: usize) -> Self {
         let file = state_file();
-        let paths = file
+        let mut paths = file
             .as_deref()
             .and_then(|f| fs::read(f).ok())
             .map(|bytes| parse(&bytes))
             .unwrap_or_default();
+        paths.truncate(limit);
         Self {
             paths,
+            limit,
             file,
             generation: 0,
+        }
+    }
+
+    /// Keeps at most `limit` from now on, dropping the oldest beyond it.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        if self.paths.len() > limit {
+            self.paths.truncate(limit);
+            self.save();
         }
     }
 
@@ -41,12 +55,12 @@ impl Recent {
 
     /// Puts `path` at the top.
     pub fn add(&mut self, path: &Path) {
-        if self.paths.first().is_some_and(|p| p == path) {
+        if self.limit == 0 || self.paths.first().is_some_and(|p| p == path) {
             return;
         }
         self.paths.retain(|p| p != path);
         self.paths.insert(0, path.to_path_buf());
-        self.paths.truncate(MAX);
+        self.paths.truncate(self.limit);
         self.save();
     }
 
@@ -129,9 +143,10 @@ mod tests {
     }
 
     #[test]
-    fn newest_first_without_duplicates_and_at_most_ten() {
+    fn newest_first_without_duplicates_and_at_most_the_limit() {
         // No file: tests never touch the real list.
         let mut recent = Recent::default();
+        recent.set_limit(10);
         for i in 0..12 {
             recent.add(&p(&format!("/f{i}")));
         }
@@ -149,8 +164,18 @@ mod tests {
         );
         recent.remove(&p("/f11"));
         assert_eq!(recent.paths()[1], p("/f10"));
+
+        recent.set_limit(3);
+        assert_eq!(
+            recent.paths(),
+            [p("/f5"), p("/f10"), p("/f9")],
+            "a lower limit trims"
+        );
         recent.clear();
         assert!(recent.paths().is_empty());
+        recent.set_limit(0);
+        recent.add(&p("/x"));
+        assert!(recent.paths().is_empty(), "0 keeps none");
     }
 
     #[test]

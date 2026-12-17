@@ -20,6 +20,8 @@ pub struct Settings {
     pub insert_spaces: bool,
     /// Look for a newer release when the app starts.
     pub check_updates: bool,
+    /// How many files File > Open Recent lists (0 to `recent::MAX`).
+    pub recent_files: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -29,6 +31,7 @@ struct Values {
     tab_width: usize,
     insert_spaces: bool,
     check_updates: bool,
+    recent_files: usize,
 }
 
 impl Settings {
@@ -40,6 +43,7 @@ impl Settings {
             tab_width: v.tab_width,
             insert_spaces: v.insert_spaces,
             check_updates: v.check_updates,
+            recent_files: v.recent_files,
         }
     }
 
@@ -51,12 +55,14 @@ impl Settings {
     /// Best effort: a failed save only means the choice isn't remembered next time.
     pub fn save(&self) {
         let text = format!(
-            "theme={}\nfont_size={}\ntab_width={}\ninsert_spaces={}\ncheck_updates={}\n",
+            "theme={}\nfont_size={}\ntab_width={}\ninsert_spaces={}\ncheck_updates={}\n\
+             recent_files={}\n",
             self.theme.choice().key(),
             self.font_size,
             self.tab_width,
             self.insert_spaces,
-            self.check_updates
+            self.check_updates,
+            self.recent_files
         );
         config::save_settings(APP, &text);
     }
@@ -70,6 +76,7 @@ fn parse(text: &str) -> Values {
         tab_width: 4,
         insert_spaces: true,
         check_updates: true,
+        recent_files: 20,
     };
     for (key, value) in config::entries(text) {
         match key {
@@ -90,6 +97,13 @@ fn parse(text: &str) -> Values {
             }
             "insert_spaces" => v.insert_spaces = value.parse().unwrap_or(v.insert_spaces),
             "check_updates" => v.check_updates = value.parse().unwrap_or(v.check_updates),
+            "recent_files" => {
+                v.recent_files = value
+                    .parse()
+                    .ok()
+                    .filter(|n| *n <= crate::recent::MAX)
+                    .unwrap_or(v.recent_files)
+            }
             _ => {}
         }
     }
@@ -102,8 +116,8 @@ mod tests {
 
     #[test]
     fn settings_file_round_trip_and_bad_values() {
-        let saved =
-            "theme=dark\nfont_size=18\ntab_width=8\ninsert_spaces=false\ncheck_updates=false\n";
+        let saved = "theme=dark\nfont_size=18\ntab_width=8\ninsert_spaces=false\n\
+                     check_updates=false\nrecent_files=0\n";
         assert_eq!(
             parse(saved),
             Values {
@@ -112,13 +126,16 @@ mod tests {
                 tab_width: 8,
                 insert_spaces: false,
                 check_updates: false,
+                recent_files: 0,
             }
         );
         let defaults = parse("");
         assert!(defaults.check_updates, "on unless turned off");
+        assert_eq!(defaults.recent_files, 20);
         assert_eq!(
             parse(
-                "font_size=1000\ntab_width=3\ninsert_spaces=maybe\ncheck_updates=1\ntheme=x\nnew=1\n"
+                "font_size=1000\ntab_width=3\ninsert_spaces=maybe\ncheck_updates=1\n\
+                 recent_files=51\ntheme=x\nnew=1\n"
             ),
             defaults,
             "values the app doesn't offer fall back to defaults"

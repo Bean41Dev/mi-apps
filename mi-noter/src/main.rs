@@ -51,11 +51,12 @@ fn main() -> eframe::Result {
             if settings.check_updates {
                 updates.check(&cc.egui_ctx);
             }
+            let recent = recent::Recent::load(settings.recent_files);
             Ok(Box::new(App::new(
                 cc.egui_ctx.clone(),
                 settings,
                 updates,
-                recent::Recent::load(),
+                recent,
                 paths,
             )))
         }),
@@ -316,6 +317,8 @@ struct App {
     loading: usize,
     /// Files named on the command line: open an empty document if they don't exist yet.
     create_missing: HashSet<PathBuf>,
+    /// Files being opened from Find in Files results: they don't go into Open Recent.
+    from_search: HashSet<PathBuf>,
     window_title: String,
 }
 
@@ -352,6 +355,7 @@ impl App {
             path_box: None,
             loading: 0,
             create_missing: HashSet::new(),
+            from_search: HashSet::new(),
             window_title: String::new(),
         };
         app.add_tab(Doc::new(None), 0);
@@ -417,6 +421,7 @@ impl App {
             }
             None => {
                 self.pending_select = Some((path.clone(), line, cols));
+                self.from_search.insert(path.clone());
                 self.open_path(path);
             }
         }
@@ -528,11 +533,15 @@ impl App {
                 Done::Loaded { path, result } => {
                     self.loading -= 1;
                     let create = self.create_missing.remove(&path);
+                    let from_search = self.from_search.remove(&path);
                     match result {
                         Ok(_) | Err(_)
                             if self.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&path)) => {}
                         Ok(loaded) => {
-                            self.recent.add(&path);
+                            // Browsing search results isn't choosing files to come back to.
+                            if !from_search {
+                                self.recent.add(&path);
+                            }
                             let max_cols = loaded.max_cols;
                             self.add_tab(Doc::from_loaded(loaded), max_cols);
                             if let Some((_, line, cols)) =
@@ -1037,6 +1046,12 @@ impl App {
                                 .clicked();
                         });
                         ui.end_row();
+                        ui.label("Recent files");
+                        let count = ui
+                            .add(egui::DragValue::new(&mut s.recent_files).range(0..=recent::MAX))
+                            .on_hover_text("How many files File > Open Recent lists; 0 for none");
+                        changed |= count.drag_stopped() || (count.changed() && !count.dragged());
+                        ui.end_row();
                         ui.label("Updates");
                         changed |= ui
                             .checkbox(&mut s.check_updates, "Check for update on start")
@@ -1046,6 +1061,7 @@ impl App {
             });
             if changed {
                 s.save();
+                self.recent.set_limit(s.recent_files);
             }
             if s.check_updates && !checked_before {
                 self.updates.check(ctx);
@@ -1231,11 +1247,13 @@ mod tests {
             tab_width: 4,
             insert_spaces: true,
             check_updates: false,
+            recent_files: 20,
         };
         // Never checks for updates: tests stay off the network.
         let updates = Updates::new("mi-noter", "0.0.0");
         // Not loaded: tests never read or write the real recent list.
-        let recent = recent::Recent::default();
+        let mut recent = recent::Recent::default();
+        recent.set_limit(20);
         (
             ctx.clone(),
             App::new(ctx, settings, updates, recent, Vec::new()),
@@ -1394,6 +1412,10 @@ mod tests {
             app.tab().doc.selected_text(),
             "me",
             "selected once the file loaded"
+        );
+        assert!(
+            app.recent.paths().is_empty(),
+            "search results stay out of Open Recent"
         );
 
         app.open_at(path, 0, 0..5);

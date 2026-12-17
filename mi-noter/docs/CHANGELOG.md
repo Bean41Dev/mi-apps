@@ -9,6 +9,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 - Find in Files (Ctrl+Shift+F): search a folder (optionally only some file types, and only so
   many folder levels deep), with results streaming in as it searches; click a result to open
   the file at the match.
+- Settings: how many files Open Recent lists (20 by default).
+
+### Changed
+
+- Files opened from Find in Files results don't go into Open Recent.
 
 ## 0.3.0 (2026-12-17)
 

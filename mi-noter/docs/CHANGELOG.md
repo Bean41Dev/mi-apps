@@ -13,6 +13,7 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 - The files open when mi-noter quits open again at the next start (not unsaved changes yet).
 - Files changed by another program reload by themselves; with unsaved changes, a bar asks
   first (Reload or Keep mine). A deleted file can be kept open and saved again.
+- Tail button on the toolbar: follows the end of a growing file (a log), per tab.
 
 ### Changed
 

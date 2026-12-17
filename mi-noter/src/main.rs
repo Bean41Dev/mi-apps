@@ -93,6 +93,8 @@ enum Command {
     /// Open the file at this place in the recent list.
     OpenRecent(usize),
     ClearRecent,
+    /// Turn following the end of the file on or off, for this tab.
+    Tail,
 }
 
 const CMD: Modifiers = Modifiers::COMMAND;
@@ -134,6 +136,8 @@ struct Tab {
     /// Its file changed on disk while there are unsaved changes, or is gone: a bar above the
     /// text asks what to do.
     disk_notice: Option<DiskNotice>,
+    /// Following the end of the file as it grows, like `tail -f`.
+    tail: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -191,6 +195,13 @@ fn select_at(tab: &mut Tab, line: usize, cols: Range<usize>) {
         anchor: start + cols.start.min(len),
         head: start + cols.end.min(len),
     };
+    tab.doc.break_undo_group();
+    tab.view.reveal();
+}
+
+/// The cursor to the end of the text, scrolled into view.
+fn to_end(tab: &mut Tab) {
+    tab.doc.sel = Selection::cursor(tab.doc.len_chars());
     tab.doc.break_undo_group();
     tab.view.reveal();
 }
@@ -303,22 +314,54 @@ fn tab_button(
     (tab_response, close)
 }
 
-/// A floppy disk drawn as an outline, to match the New and Open glyphs (the font only has a
-/// filled 💾).
-fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
-    use egui::{Rect, Shape, Stroke, StrokeKind, pos2, vec2};
-    let size = vec2(16.0, 16.0) + 2.0 * ui.spacing().button_padding;
+/// A toolbar button for an icon drawn by hand (the fonts have none that fits): the response,
+/// and the stroke and square to draw the icon with.
+fn drawn_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    selected: bool,
+) -> (egui::Response, egui::Stroke, egui::Rect) {
+    let size = egui::vec2(16.0, 16.0) + 2.0 * ui.spacing().button_padding;
     let button = egui::Button::new("")
         .min_size(size)
-        .frame_when_inactive(false);
+        // Pressed (on) buttons keep their filled frame, so the state shows at a glance.
+        .frame_when_inactive(selected)
+        .selected(selected);
     let response = ui.add_enabled(enabled, button);
     let color = if enabled {
-        ui.style().interact(&response).fg_stroke.color
+        ui.style()
+            .interact_selectable(&response, selected)
+            .fg_stroke
+            .color
     } else {
         ui.visuals().weak_text_color()
     };
-    let stroke = Stroke::new(1.0, color);
-    let r = Rect::from_center_size(response.rect.center(), vec2(13.0, 13.0));
+    let square = egui::Rect::from_center_size(response.rect.center(), egui::vec2(13.0, 13.0));
+    (response, egui::Stroke::new(1.0, color), square)
+}
+
+/// Tail: an arrow down to a line, the end of the file.
+fn tail_button(ui: &mut egui::Ui, enabled: bool, on: bool) -> egui::Response {
+    use egui::{Shape, pos2};
+    let (response, stroke, r) = drawn_button(ui, enabled, on);
+    let (x, tip) = (r.center().x, r.bottom() - 3.0);
+    let painter = ui.painter();
+    painter.line_segment([pos2(x, r.top()), pos2(x, tip)], stroke);
+    let head = vec![
+        pos2(x - 4.0, tip - 4.0),
+        pos2(x, tip),
+        pos2(x + 4.0, tip - 4.0),
+    ];
+    painter.add(Shape::line(head, stroke));
+    painter.line_segment([r.left_bottom(), r.right_bottom()], stroke);
+    response
+}
+
+/// A floppy disk drawn as an outline, to match the New and Open glyphs (the font only has a
+/// filled 💾).
+fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    use egui::{Rect, Shape, StrokeKind, pos2, vec2};
+    let (response, stroke, r) = drawn_button(ui, enabled, false);
     let cut = 3.0;
     let body = vec![
         r.left_top(),
@@ -517,6 +560,7 @@ impl App {
             untitled,
             busy: false,
             disk_notice: None,
+            tail: false,
         };
         self.next_id += 1;
         match self.tabs.get(self.active) {
@@ -712,7 +756,12 @@ impl App {
                     let Some(i) = self.index(tab) else { continue };
                     let tab = &mut self.tabs[i];
                     match result {
-                        Ok(loaded) => tab.doc.reload(loaded),
+                        Ok(loaded) => {
+                            tab.doc.reload(loaded);
+                            if tab.tail {
+                                to_end(tab);
+                            }
+                        }
                         Err(e) => {
                             let name = tab.title();
                             self.errors
@@ -893,6 +942,13 @@ impl App {
                 }
             }
             Command::ClearRecent => self.recent.clear(),
+            Command::Tail => {
+                let tab = self.tab_mut();
+                tab.tail = !tab.tail;
+                if tab.tail {
+                    to_end(tab);
+                }
+            }
         }
     }
 
@@ -973,7 +1029,8 @@ impl App {
 
     /// Icon buttons for the common file commands, with the shortcuts in their tooltips.
     fn toolbar(&self, ui: &mut egui::Ui) -> Option<Command> {
-        let doc = &self.tab().doc;
+        let tab = self.tab();
+        let doc = &tab.doc;
         let can_save = doc.is_dirty() && doc.read_only.is_none();
         let mut command = None;
         ui.horizontal(|ui| {
@@ -999,6 +1056,19 @@ impl App {
                 .clicked()
             {
                 command = Some(Command::Save);
+            }
+            ui.separator();
+            let hint = if doc.path.is_some() {
+                "Tail: follow the end of this file as it grows"
+            } else {
+                "Tail: for files saved on disk"
+            };
+            if tail_button(ui, doc.path.is_some(), tab.tail)
+                .on_hover_text(hint)
+                .on_disabled_hover_text(hint)
+                .clicked()
+            {
+                command = Some(Command::Tail);
             }
         });
         command
@@ -1563,6 +1633,38 @@ mod tests {
             "kept a deleted file: Save writes it back"
         );
         assert!(app.errors.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tail_follows_the_end_of_its_own_tab_only() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, other) = (dir.join("a.log"), dir.join("b.txt"));
+        std::fs::write(&log, "one\n").unwrap();
+        std::fs::write(&other, "x\n").unwrap();
+        let (ctx, mut app) = app_with(session::Session::default(), vec![log.clone(), other]);
+        wait_for_loads(&mut app);
+        app.active = app.index_of_path(&log).unwrap();
+
+        app.run(&ctx, Command::Tail);
+        assert_eq!(app.tab().doc.sel, Selection::cursor(4), "on: to the end");
+        app.tab_mut().doc.sel = Selection::cursor(0);
+        std::fs::write(&log, "one\ntwo\n").unwrap();
+        wait_until(&mut app, |app| app.tab().doc.rope == "one\ntwo\n");
+        assert_eq!(
+            app.tab().doc.sel,
+            Selection::cursor(8),
+            "follows what's added"
+        );
+        let tails: Vec<bool> = app.tabs.iter().map(|t| t.tail).collect();
+        assert_eq!(tails.iter().filter(|&&t| t).count(), 1, "only that tab");
+
+        app.run(&ctx, Command::Tail);
+        app.tab_mut().doc.sel = Selection::cursor(0);
+        std::fs::write(&log, "one\ntwo\nthree\n").unwrap();
+        wait_until(&mut app, |app| app.tab().doc.rope.len_chars() == 14);
+        assert_eq!(app.tab().doc.sel, Selection::cursor(0), "off: stays put");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

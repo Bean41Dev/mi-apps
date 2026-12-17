@@ -142,6 +142,43 @@ fn tab_bar_id() -> egui::Id {
     egui::Id::unique("tab_bar")
 }
 
+/// A floppy disk drawn as an outline, to match the New and Open glyphs (the font only has a
+/// filled 💾).
+fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    use egui::{Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+    let size = vec2(16.0, 16.0) + 2.0 * ui.spacing().button_padding;
+    let button = egui::Button::new("").min_size(size).frame_when_inactive(false);
+    let response = ui.add_enabled(enabled, button);
+    let color = if enabled {
+        ui.style().interact(&response).fg_stroke.color
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let stroke = Stroke::new(1.0, color);
+    let r = Rect::from_center_size(response.rect.center(), vec2(13.0, 13.0));
+    let cut = 3.0;
+    let body = vec![
+        r.left_top(),
+        r.right_top() - vec2(cut, 0.0),
+        r.right_top() + vec2(0.0, cut),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
+    let painter = ui.painter();
+    painter.add(Shape::closed_line(body, stroke));
+    let shutter = Rect::from_min_max(
+        pos2(r.left() + 3.0, r.top()),
+        pos2(r.right() - 4.0, r.top() + 4.0),
+    );
+    painter.rect_stroke(shutter, 0.0, stroke, StrokeKind::Middle);
+    let label = Rect::from_min_max(
+        pos2(r.left() + 2.5, r.center().y + 1.5),
+        pos2(r.right() - 2.5, r.bottom()),
+    );
+    painter.rect_stroke(label, 0.0, stroke, StrokeKind::Middle);
+    response
+}
+
 struct App {
     tabs: Vec<Tab>,
     active: usize,
@@ -567,7 +604,14 @@ impl App {
                 };
             icon(ui, "🗋", "New (Ctrl+N)", true, Command::New);
             icon(ui, "🗁", "Open… (Ctrl+O)", true, Command::Open);
-            icon(ui, "💾", "Save (Ctrl+S)", can_save, Command::Save);
+            let hint = "Save (Ctrl+S)";
+            if save_button(ui, can_save)
+                .on_hover_text(hint)
+                .on_disabled_hover_text(hint)
+                .clicked()
+            {
+                command = Some(Command::Save);
+            }
         });
         command
     }

@@ -43,7 +43,9 @@ fn main() -> eframe::Result {
             // Ctrl+plus/minus zoom the text, not the whole window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let updates = Updates::new("mi-noter", env!("CARGO_PKG_VERSION"));
-            updates.check_in_background(&cc.egui_ctx);
+            if settings.check_updates {
+                updates.check(&cc.egui_ctx);
+            }
             Ok(Box::new(App::new(
                 cc.egui_ctx.clone(),
                 settings,
@@ -143,6 +145,8 @@ struct App {
     settings: Settings,
     settings_open: bool,
     updates: Updates,
+    /// Files to open again when restarting into an update.
+    reopen: Vec<PathBuf>,
     /// Ctrl+wheel and Ctrl+plus/minus; reset by Ctrl+0, not saved.
     zoom: f32,
     find: FindBar,
@@ -179,6 +183,7 @@ impl App {
             settings,
             settings_open: false,
             updates,
+            reopen: Vec::new(),
             zoom: 1.0,
             find: FindBar::default(),
             pending_step: None,
@@ -284,6 +289,7 @@ impl App {
     fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.updates.cancel_restart();
     }
 
     fn remove_tab(&mut self, i: usize) {
@@ -476,6 +482,7 @@ impl App {
 
     fn modal_open(&self) -> bool {
         self.asking.is_some()
+            || self.updates.is_open()
             || self.goto.is_some()
             || self.path_box.is_some()
             || self.settings_open
@@ -607,6 +614,16 @@ impl App {
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
+        // Restart into an installed update: quit the normal way, asking about unsaved work,
+        // and reopen the files that are open now (quitting closes the tabs one by one).
+        if self.updates.show(ctx) {
+            self.reopen = self
+                .tabs
+                .iter()
+                .filter_map(|t| t.doc.path.clone())
+                .collect();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if let Some(error) = self.errors.front() {
             let modal = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
@@ -716,6 +733,7 @@ impl App {
 
         if self.settings_open {
             let s = &mut self.settings;
+            let checked_before = s.check_updates;
             let mut changed = false;
             self.settings_open = widgets::settings_modal(ctx, |ui| {
                 egui::Grid::new("settings_grid")
@@ -758,16 +776,28 @@ impl App {
                                 .clicked();
                         });
                         ui.end_row();
+                        ui.label("Updates");
+                        changed |= ui
+                            .checkbox(&mut s.check_updates, "Check for update on start")
+                            .changed();
+                        ui.end_row();
                     });
             });
             if changed {
                 s.save();
+            }
+            if s.check_updates && !checked_before {
+                self.updates.check(ctx);
             }
         }
     }
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.updates.restart_on_exit(&self.reopen);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested())
@@ -907,6 +937,7 @@ mod tests {
             font_size: 14.0,
             tab_width: 4,
             insert_spaces: true,
+            check_updates: false,
         };
         // Never checks for updates: tests stay off the network.
         let updates = Updates::new("mi-noter", "0.0.0");

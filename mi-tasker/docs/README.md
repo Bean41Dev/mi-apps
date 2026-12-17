@@ -10,9 +10,11 @@ driver) and an NVMe disk with LUKS.
 ## Features
 
 The window has five tabs. The gear icon (top right) opens Settings; the version (from
-`Cargo.toml`) is shown faintly next to it. mi-tasker checks GitHub for a newer release at
-start and then daily (through `curl`); when there is one the version turns into a link with
-↑ in front. Clicking the version opens the release notes.
+`Cargo.toml`) is shown faintly next to it. At start (unless turned off in Settings) mi-tasker
+checks GitHub for a newer release; when there is one the version turns into a link with ↑ in
+front. Clicking the version opens the Updates window: release notes link, Check now, **Update
+to x.y.z** (downloads the release, checks its `.sha256` and replaces the binary atomically)
+and then **Restart now**.
 
 - **Usage**: a sidebar of devices and a detail page for the selected one. Graphs keep 60 samples.
   - **CPU**: overall utilization, or one graph per logical processor.
@@ -42,7 +44,8 @@ start and then daily (through `curl`); when there is one the version turns into 
 - **Settings** (gear icon):
   - **Theme:** System / Light / Dark. "System" follows the desktop live through the XDG portal.
   - **Refresh interval:** 0.5 / 1 / 2 / 5 s.
-  - Saved to `$XDG_CONFIG_HOME/mi-tasker/settings` (normally `~/.config/mi-tasker/settings`) as `theme=…` and `refresh_ms=…` lines.
+  - **Updates:** check for update on start (on by default).
+  - Saved to `$XDG_CONFIG_HOME/mi-tasker/settings` (normally `~/.config/mi-tasker/settings`) as `theme=…`, `refresh_ms=…` and `check_updates=…` lines.
 
 ## Build and run
 

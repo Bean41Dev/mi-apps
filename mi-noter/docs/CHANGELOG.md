@@ -6,8 +6,10 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ### Added
 
-- An ↑ before the version (top right) when a newer release is out; clicking the version
-  opens the release notes.
+- Updates from inside the app: an ↑ before the version (top right) when a newer release is
+  out; clicking the version shows the release notes link and updates mi-noter in place, then
+  restarts it with the same files open.
+- Settings: "Check for update on start" (on by default).
 
 ## 0.1.0 (2026-12-17)
 

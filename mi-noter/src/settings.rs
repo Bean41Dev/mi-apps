@@ -18,6 +18,8 @@ pub struct Settings {
     pub tab_width: usize,
     /// Tab key inserts spaces instead of a tab character.
     pub insert_spaces: bool,
+    /// Look for a newer release when the app starts.
+    pub check_updates: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -26,6 +28,7 @@ struct Values {
     font_size: f32,
     tab_width: usize,
     insert_spaces: bool,
+    check_updates: bool,
 }
 
 impl Settings {
@@ -36,6 +39,7 @@ impl Settings {
             font_size: v.font_size,
             tab_width: v.tab_width,
             insert_spaces: v.insert_spaces,
+            check_updates: v.check_updates,
         }
     }
 
@@ -47,11 +51,12 @@ impl Settings {
     /// Best effort: a failed save only means the choice isn't remembered next time.
     pub fn save(&self) {
         let text = format!(
-            "theme={}\nfont_size={}\ntab_width={}\ninsert_spaces={}\n",
+            "theme={}\nfont_size={}\ntab_width={}\ninsert_spaces={}\ncheck_updates={}\n",
             self.theme.choice().key(),
             self.font_size,
             self.tab_width,
-            self.insert_spaces
+            self.insert_spaces,
+            self.check_updates
         );
         config::save_settings(APP, &text);
     }
@@ -64,6 +69,7 @@ fn parse(text: &str) -> Values {
         font_size: 14.0,
         tab_width: 4,
         insert_spaces: true,
+        check_updates: true,
     };
     for (key, value) in config::entries(text) {
         match key {
@@ -83,6 +89,7 @@ fn parse(text: &str) -> Values {
                     .unwrap_or(v.tab_width)
             }
             "insert_spaces" => v.insert_spaces = value.parse().unwrap_or(v.insert_spaces),
+            "check_updates" => v.check_updates = value.parse().unwrap_or(v.check_updates),
             _ => {}
         }
     }
@@ -95,19 +102,24 @@ mod tests {
 
     #[test]
     fn settings_file_round_trip_and_bad_values() {
-        let saved = "theme=dark\nfont_size=18\ntab_width=8\ninsert_spaces=false\n";
+        let saved =
+            "theme=dark\nfont_size=18\ntab_width=8\ninsert_spaces=false\ncheck_updates=false\n";
         assert_eq!(
             parse(saved),
             Values {
                 theme: ThemeChoice::Dark,
                 font_size: 18.0,
                 tab_width: 8,
-                insert_spaces: false
+                insert_spaces: false,
+                check_updates: false,
             }
         );
         let defaults = parse("");
+        assert!(defaults.check_updates, "on unless turned off");
         assert_eq!(
-            parse("font_size=1000\ntab_width=3\ninsert_spaces=maybe\ntheme=x\nnew=1\n"),
+            parse(
+                "font_size=1000\ntab_width=3\ninsert_spaces=maybe\ncheck_updates=1\ntheme=x\nnew=1\n"
+            ),
             defaults,
             "values the app doesn't offer fall back to defaults"
         );

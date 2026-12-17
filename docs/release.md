@@ -44,11 +44,12 @@ runtime, so the same binary works with or without an NVIDIA GPU.
 The container uses `target/docker` for its build and crate cache, so it doesn't disturb the
 normal `target/` builds.
 
-## Contract with install.sh
+## Contract with install.sh and the in-app updater
 
 GitHub's `releases/latest` is per repository, so it may point to another app. `install.sh`
 instead lists `https://api.github.com/repos/Bean41Dev/mi-apps/releases` (newest first, the
 first 100, drafts hidden, pre-releases not) and takes the first tag named `<app>-v*`. It then
 downloads `<app>-x86_64-linux.tar.gz` and its `.sha256` from that release, so every release
 must attach both under exactly those names, and the tarball must hold the binary as `<app>`
-at its top level.
+at its top level. The apps' own updater (`mi_kit::update`) finds and downloads releases the
+same way.

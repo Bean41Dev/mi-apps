@@ -2,7 +2,7 @@
 //! watcher, and saved to `$XDG_CONFIG_HOME/mi-tasker/settings` (key=value lines).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use eframe::egui;
@@ -18,16 +18,28 @@ pub struct Settings {
     /// Shared with the desktop-theme watcher.
     pub theme: Arc<Theme>,
     refresh_ms: AtomicU64,
+    /// Look for a newer release when the app starts.
+    check_updates: AtomicBool,
 }
 
 impl Settings {
     /// Saved settings, or the defaults (System theme, 1 s) where missing or unreadable.
     pub fn load() -> Self {
-        let (theme, refresh_ms) = parse(&config::load_settings(APP));
+        let (theme, refresh_ms, check_updates) = parse(&config::load_settings(APP));
         Self {
             theme: Arc::new(Theme::new(theme)),
             refresh_ms: AtomicU64::new(refresh_ms),
+            check_updates: AtomicBool::new(check_updates),
         }
+    }
+
+    pub fn check_updates(&self) -> bool {
+        self.check_updates.load(Ordering::Relaxed)
+    }
+
+    pub fn set_check_updates(&self, on: bool) {
+        self.check_updates.store(on, Ordering::Relaxed);
+        self.save();
     }
 
     pub fn refresh(&self) -> Duration {
@@ -48,17 +60,18 @@ impl Settings {
         config::save_settings(
             APP,
             &format!(
-                "theme={}\nrefresh_ms={}\n",
+                "theme={}\nrefresh_ms={}\ncheck_updates={}\n",
                 self.theme.choice().key(),
-                self.refresh_ms.load(Ordering::Relaxed)
+                self.refresh_ms.load(Ordering::Relaxed),
+                self.check_updates()
             ),
         );
     }
 }
 
 /// Unknown keys and values (from older or newer versions) fall back to defaults.
-fn parse(text: &str) -> (ThemeChoice, u64) {
-    let (mut theme, mut refresh_ms) = (ThemeChoice::System, 1000);
+fn parse(text: &str) -> (ThemeChoice, u64, bool) {
+    let (mut theme, mut refresh_ms, mut check_updates) = (ThemeChoice::System, 1000, true);
     for (key, value) in config::entries(text) {
         match key {
             "theme" => theme = ThemeChoice::from_key(value).unwrap_or(theme),
@@ -69,10 +82,11 @@ fn parse(text: &str) -> (ThemeChoice, u64) {
                     .filter(|ms| REFRESH_CHOICES.contains(ms))
                     .unwrap_or(refresh_ms)
             }
+            "check_updates" => check_updates = value.parse().unwrap_or(check_updates),
             _ => {}
         }
     }
-    (theme, refresh_ms)
+    (theme, refresh_ms, check_updates)
 }
 
 /// How long the 60-sample graphs span at this interval, e.g. "60 seconds", "5 minutes".
@@ -92,16 +106,16 @@ mod tests {
     #[test]
     fn settings_file_round_trip_and_bad_values() {
         assert_eq!(
-            parse("theme=light\nrefresh_ms=2000\n"),
-            (ThemeChoice::Light, 2000)
+            parse("theme=light\nrefresh_ms=2000\ncheck_updates=false\n"),
+            (ThemeChoice::Light, 2000, false)
         );
-        assert_eq!(parse(""), (ThemeChoice::System, 1000), "defaults");
+        assert_eq!(parse(""), (ThemeChoice::System, 1000, true), "defaults");
         // A hand-edited or future file must not yield an interval the app doesn't offer.
         assert_eq!(
-            parse("theme=purple\nrefresh_ms=7\nsomething=else\n"),
-            (ThemeChoice::System, 1000)
+            parse("theme=purple\nrefresh_ms=7\ncheck_updates=no\nsomething=else\n"),
+            (ThemeChoice::System, 1000, true)
         );
-        assert_eq!(parse(" theme = dark \n"), (ThemeChoice::Dark, 1000));
+        assert_eq!(parse(" theme = dark \n"), (ThemeChoice::Dark, 1000, true));
     }
 
     #[test]

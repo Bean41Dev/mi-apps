@@ -41,13 +41,18 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, and a spinner while files are being read.
 - **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
   empty tab that's created on save.
-- **Updates**: at start and then daily, mi-noter asks GitHub (through `curl`) for a newer
-  release. If there is one, the version next to the gear turns into a link with ↑ in front;
-  clicking the version opens the release notes.
+- **Updates**: at start (unless turned off in Settings) mi-noter asks GitHub for a newer
+  release. If there is one, the version next to the gear turns into a link with ↑ in front.
+  Clicking the version opens the Updates window:
+  - the status, a link to the release notes, and Check now when nothing newer is known;
+  - **Update to x.y.z** downloads the release, checks its `.sha256`, and replaces the binary
+    mi-noter was started from (atomically, like `install.sh`);
+  - **Restart now** quits the normal way (asking about unsaved files) and starts the new
+    version with the files that were open.
 - **Settings** (gear icon): theme (System/Light/Dark, System follows the desktop live through
-  the XDG portal), font size 8–32, tab width 2/4/8, indent with spaces or tabs. Saved to
-  `$XDG_CONFIG_HOME/mi-noter/settings` as `theme`, `font_size`, `tab_width` and
-  `insert_spaces` lines.
+  the XDG portal), font size 8–32, tab width 2/4/8, indent with spaces or tabs, check for
+  update on start. Saved to `$XDG_CONFIG_HOME/mi-noter/settings` as `theme`, `font_size`,
+  `tab_width`, `insert_spaces` and `check_updates` lines.
 
 ## Build and run
 

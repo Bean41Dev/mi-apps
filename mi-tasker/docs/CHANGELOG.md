@@ -6,8 +6,10 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ### Added
 
-- An ↑ before the version (top right) when a newer release is out; clicking the version
-  opens the release notes.
+- Updates from inside the app: an ↑ before the version (top right) when a newer release is
+  out; clicking the version shows the release notes link and updates mi-tasker in place, then
+  restarts it.
+- Settings: "Check for update on start" (on by default).
 
 ### Fixed
 

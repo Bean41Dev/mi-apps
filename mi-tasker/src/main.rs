@@ -48,14 +48,16 @@ fn main() -> eframe::Result {
             cc.egui_ctx
                 .all_styles_mut(|style| style.interaction.selectable_labels = false);
             let updates = Updates::new("mi-tasker", env!("CARGO_PKG_VERSION"));
-            updates.check_in_background(&cc.egui_ctx);
+            if settings.check_updates() {
+                updates.check(&cc.egui_ctx);
+            }
             Ok(Box::new(App::new(&cc.egui_ctx, settings, updates)))
         }),
     )
 }
 
 /// The settings window; returns whether it stays open. Changes apply and save immediately.
-fn settings_modal(ctx: &egui::Context, settings: &Settings) -> bool {
+fn settings_modal(ctx: &egui::Context, settings: &Settings, updates: &Updates) -> bool {
     widgets::settings_modal(ctx, |ui| {
         egui::Grid::new("settings_grid")
             .num_columns(2)
@@ -88,6 +90,15 @@ fn settings_modal(ctx: &egui::Context, settings: &Settings) -> bool {
                         }
                     }
                 });
+                ui.end_row();
+                ui.label("Updates");
+                let mut on = settings.check_updates();
+                if ui.checkbox(&mut on, "Check for update on start").changed() {
+                    settings.set_check_updates(on);
+                    if on {
+                        updates.check(ui.ctx());
+                    }
+                }
                 ui.end_row();
             });
         ui.add_space(6.0);
@@ -146,6 +157,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.updates.restart_on_exit(std::iter::empty::<&str>());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.add_space(4.0);
@@ -165,7 +180,10 @@ impl eframe::App for App {
             ui.add_space(2.0);
         });
         if self.settings_open {
-            self.settings_open = settings_modal(ui.ctx(), &self.settings);
+            self.settings_open = settings_modal(ui.ctx(), &self.settings, &self.updates);
+        }
+        if self.updates.show(ui.ctx()) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         self.processes_visible

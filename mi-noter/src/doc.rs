@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use ropey::Rope;
 
+use crate::files::Stamp;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LineEnding {
     Lf,
@@ -68,6 +70,8 @@ pub struct Loaded {
     pub read_only: Option<String>,
     /// Widest line in columns (tabs expanded), for the horizontal scroll range.
     pub max_cols: usize,
+    /// The file as it was read.
+    pub stamp: Option<Stamp>,
 }
 
 struct Edit {
@@ -101,6 +105,9 @@ pub struct Doc {
     next_group: u64,
     /// The first char that changed since `take_changed_from` was last called.
     changed_from: Option<usize>,
+    /// The file on disk as last read or saved; a different stamp means another program
+    /// changed it.
+    pub disk: Option<Stamp>,
 }
 
 impl Doc {
@@ -119,6 +126,7 @@ impl Doc {
             saved: None,
             next_group: 1,
             changed_from: None,
+            disk: None,
         }
     }
 
@@ -129,8 +137,34 @@ impl Doc {
             mixed_eol: loaded.mixed_eol,
             bom: loaded.bom,
             read_only: loaded.read_only,
+            disk: loaded.stamp,
             ..Self::new(Some(loaded.path))
         }
+    }
+
+    /// Takes the file's text as it is on disk now. One undo step, so Ctrl+Z gets the previous
+    /// text back (and then counts as unsaved); the cursor stays where it was as far as it can.
+    pub fn reload(&mut self, loaded: Loaded) {
+        if self.rope != loaded.text.as_str() {
+            let cursor = Selection::cursor(self.sel.head.min(loaded.text.chars().count()));
+            self.edit(
+                vec![(0..self.len_chars(), loaded.text)],
+                EditKind::Other,
+                cursor,
+            );
+        }
+        self.eol = loaded.eol;
+        self.mixed_eol = loaded.mixed_eol;
+        self.bom = loaded.bom;
+        self.read_only = loaded.read_only;
+        self.disk = loaded.stamp;
+        self.mark_saved(self.state());
+    }
+
+    /// Unsaved until the next save, whatever undo does: e.g. its file was deleted.
+    pub fn mark_unsaved(&mut self) {
+        // Groups are numbered from 1 up, so this one never comes.
+        self.saved = Some(u64::MAX);
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -318,6 +352,29 @@ mod tests {
         for c in text.chars() {
             d.replace_selection(&c.to_string(), EditKind::Typing);
         }
+    }
+
+    #[test]
+    fn reloading_is_one_undo_step_that_counts_as_saved() {
+        let mut d = doc("one\ntwo\n");
+        type_text(&mut d, "x");
+        d.sel = Selection::cursor(6);
+        d.reload(crate::files::decode(
+            "/x".into(),
+            b"one\r\nnew\r\n".to_vec(),
+        ));
+        assert_eq!(d.rope, "one\nnew\n");
+        assert_eq!(d.eol, LineEnding::Crlf);
+        assert_eq!(d.sel, Selection::cursor(6), "the cursor stays");
+        assert!(!d.is_dirty());
+        assert!(d.undo());
+        assert_eq!(d.rope, "xone\ntwo\n", "Ctrl+Z gets the edits back");
+        assert!(d.is_dirty());
+
+        let mut same = doc("a\n");
+        same.reload(crate::files::decode("/x".into(), b"a\n".to_vec()));
+        assert!(!same.undo(), "the same text: nothing to undo");
+        assert!(!same.is_dirty());
     }
 
     #[test]

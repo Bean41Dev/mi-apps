@@ -11,6 +11,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
   the file at the match.
 - Settings: how many files Open Recent lists (20 by default).
 - The files open when mi-noter quits open again at the next start (not unsaved changes yet).
+- Files changed by another program reload by themselves; with unsaved changes, a bar asks
+  first (Reload or Keep mine). A deleted file can be kept open and saved again.
 
 ### Changed
 

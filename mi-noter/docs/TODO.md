@@ -11,7 +11,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 
 - [x] Syntax highlighting (`syntect`, visible lines only, cached per line)
 - [x] Find in files (worker thread, cancellable, streaming results)
-- [ ] File changed on disk (inotify, offer reload)
+- [x] File changed on disk (checked every second, reload or ask)
 - [ ] Word wrap
 - [x] Recent files
 - [ ] Other encodings (Latin-1, UTF-16)

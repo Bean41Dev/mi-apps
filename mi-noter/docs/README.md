@@ -76,6 +76,15 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   aren't kept (yet). Saved on exit to `$XDG_STATE_HOME/mi-noter/session`, one path per line,
   `*` before the active one; when quitting asks about unsaved files, the tabs as they were
   when the quit started.
+- **Files changed by other programs** (git, a build, another editor): a background thread
+  looks at the open files every second (modification time, size, inode; `files::Stamp`), so
+  a tool that replaces the file instead of writing into it is noticed too, and it works on
+  network drives where inotify doesn't. Our own saves record the new stamp and never count.
+  - No unsaved changes: the tab reloads quietly. The reload is one undo step (Ctrl+Z gets
+    the old text back) and the cursor stays where it was.
+  - Unsaved changes: a bar above the text offers Reload (Ctrl+Z brings the changes back) or
+    Keep mine (not asked again for that version; saving overwrites it).
+  - Deleted or moved: Close, or Keep, which marks the tab unsaved so Save writes it back.
 - **Updates**: at start (unless turned off in Settings) mi-noter asks GitHub for a newer
   release. If there is one, the version next to the gear turns into a link with ↑ in front.
   Clicking the version opens the Updates window:
@@ -113,7 +122,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
-| `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `decode`/`encode` (BOM, CRLF, UTF-8 check) |
+| `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (BOM, CRLF, UTF-8 check) |
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
@@ -207,7 +216,6 @@ Also:
   says so).
 - Each launch is its own window; opening a file from the file manager doesn't add a tab to a
   running mi-noter. With several windows open, the last one to quit decides the session.
-- Not yet (see [TODO.md](TODO.md)): reloading files changed on disk, word wrap, other
-  encodings.
+- Not yet (see [TODO.md](TODO.md)): word wrap, other encodings.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
   it doesn't read `.gitignore` (it only skips hidden folders).

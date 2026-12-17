@@ -131,6 +131,22 @@ struct Tab {
     untitled: usize,
     /// Saving, or waiting for a Save As dialog.
     busy: bool,
+    /// Its file changed on disk while there are unsaved changes, or is gone: a bar above the
+    /// text asks what to do.
+    disk_notice: Option<DiskNotice>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DiskNotice {
+    Changed(files::Stamp),
+    Gone,
+}
+
+/// The answers of the bar about a file changed on disk.
+enum DiskAnswer {
+    Reload,
+    Keep,
+    Close,
 }
 
 impl Tab {
@@ -177,6 +193,50 @@ fn select_at(tab: &mut Tab, line: usize, cols: Range<usize>) {
     };
     tab.doc.break_undo_group();
     tab.view.reveal();
+}
+
+/// The bar above the text when its file changed on disk (with unsaved changes here) or is
+/// gone; returns the answer, if clicked.
+fn disk_bar(ui: &mut egui::Ui, notice: DiskNotice) -> Option<DiskAnswer> {
+    let mut answer = None;
+    egui::Frame::NONE
+        .fill(ui.visuals().faint_bg_color)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let warn = ui.visuals().warn_fg_color;
+                match notice {
+                    DiskNotice::Changed(_) => {
+                        ui.colored_label(warn, "⚠ This file was changed by another program.");
+                        let reload = ui
+                            .button("Reload")
+                            .on_hover_text("Take the new version; Ctrl+Z brings your changes back");
+                        if reload.clicked() {
+                            answer = Some(DiskAnswer::Reload);
+                        }
+                        let keep = ui
+                            .button("Keep mine")
+                            .on_hover_text("Saving will overwrite the other version");
+                        if keep.clicked() {
+                            answer = Some(DiskAnswer::Keep);
+                        }
+                    }
+                    DiskNotice::Gone => {
+                        ui.colored_label(warn, "⚠ This file was deleted or moved.");
+                        if ui.button("Close").clicked() {
+                            answer = Some(DiskAnswer::Close);
+                        }
+                        let keep = ui
+                            .button("Keep")
+                            .on_hover_text("Keep it open as unsaved; Save writes it back");
+                        if keep.clicked() {
+                            answer = Some(DiskAnswer::Keep);
+                        }
+                    }
+                }
+            });
+        });
+    answer
 }
 
 /// The close ✕ of the tab with this id.
@@ -456,6 +516,7 @@ impl App {
             doc,
             untitled,
             busy: false,
+            disk_notice: None,
         };
         self.next_id += 1;
         match self.tabs.get(self.active) {
@@ -588,10 +649,77 @@ impl App {
         }
     }
 
+    /// Another program changed (or removed) the file at `path`. A tab without unsaved changes
+    /// takes the new text; one with them, or whose file is gone, asks.
+    fn on_disk(&mut self, path: &std::path::Path, stamp: Option<files::Stamp>) {
+        let Some(i) = self.index_of_path(path) else {
+            return;
+        };
+        let tab = &mut self.tabs[i];
+        // Saving now: the save brings its own stamp.
+        if tab.busy || stamp == tab.doc.disk {
+            return;
+        }
+        match stamp {
+            Some(stamp) if !tab.doc.is_dirty() => {
+                tab.doc.disk = Some(stamp);
+                tab.disk_notice = None;
+                self.jobs.reload(tab.id, path.to_path_buf());
+            }
+            Some(stamp) => tab.disk_notice = Some(DiskNotice::Changed(stamp)),
+            None => tab.disk_notice = Some(DiskNotice::Gone),
+        }
+    }
+
+    fn answer_disk_notice(&mut self, i: usize, answer: DiskAnswer) {
+        let tab = &mut self.tabs[i];
+        let Some(notice) = tab.disk_notice.take() else {
+            return;
+        };
+        match (answer, notice) {
+            (DiskAnswer::Reload, DiskNotice::Changed(stamp)) => {
+                tab.doc.disk = Some(stamp);
+                if let Some(path) = tab.doc.path.clone() {
+                    self.jobs.reload(tab.id, path);
+                }
+            }
+            (DiskAnswer::Keep, DiskNotice::Changed(stamp)) => tab.doc.disk = Some(stamp),
+            (DiskAnswer::Keep, DiskNotice::Gone) => {
+                tab.doc.disk = None;
+                // Nothing on disk: Save writes it back.
+                tab.doc.mark_unsaved();
+            }
+            (DiskAnswer::Close, _) => {
+                let id = tab.id;
+                self.close(id);
+            }
+            (DiskAnswer::Reload, DiskNotice::Gone) => {}
+        }
+    }
+
     fn finished_jobs(&mut self) {
+        let open = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.doc.path.clone())
+            .collect();
+        self.jobs.watch(open);
         let done: Vec<Done> = self.jobs.finished().collect();
         for done in done {
             match done {
+                Done::OnDisk { path, stamp } => self.on_disk(&path, stamp),
+                Done::Reloaded { tab, result } => {
+                    let Some(i) = self.index(tab) else { continue };
+                    let tab = &mut self.tabs[i];
+                    match result {
+                        Ok(loaded) => tab.doc.reload(loaded),
+                        Err(e) => {
+                            let name = tab.title();
+                            self.errors
+                                .push_back(format!("Couldn't reload {name}:\n{e}"));
+                        }
+                    }
+                }
                 Done::Loaded { path, result } => {
                     self.loading -= 1;
                     let create = self.create_missing.remove(&path);
@@ -637,6 +765,7 @@ impl App {
                     path,
                     state,
                     result,
+                    stamp,
                 } => {
                     let Some(i) = self.index(tab) else { continue };
                     let tab = &mut self.tabs[i];
@@ -644,6 +773,9 @@ impl App {
                     match result {
                         Ok(()) if tab.doc.path.as_ref() == Some(&path) => {
                             tab.doc.mark_saved(state);
+                            // Our own save: not a change by another program.
+                            tab.doc.disk = stamp;
+                            tab.disk_notice = None;
                             self.recent.add(&path);
                         }
                         Ok(()) => {}
@@ -1270,11 +1402,15 @@ impl eframe::App for App {
             tab.view.highlight =
                 highlight::Highlight::for_file(tab.doc.path.as_deref(), &tab.doc.rope);
         }
+        let mut disk_answer = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 if let Some(reason) = &tab.doc.read_only {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {reason}"));
+                }
+                if let Some(notice) = tab.disk_notice {
+                    disk_answer = disk_bar(ui, notice);
                 }
                 editor::show(
                     ui,
@@ -1291,6 +1427,9 @@ impl eframe::App for App {
             ctx.memory_mut(|m| m.request_focus(editor_id()));
         }
 
+        if let Some(answer) = disk_answer {
+            self.answer_disk_notice(self.active, answer);
+        }
         self.modals(&ctx);
         self.process_closing(&ctx);
 
@@ -1347,6 +1486,84 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("files didn't load");
+    }
+
+    /// Lets jobs and the watcher run until `done` is true.
+    fn wait_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            app.finished_jobs();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("didn't happen");
+    }
+
+    #[test]
+    fn files_changed_on_disk_reload_quietly_or_ask() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        // Each version a different length: stamps differ even with coarse file times.
+        std::fs::write(&path, "one\n").unwrap();
+        let (_, mut app) = app_with(session::Session::default(), vec![path.clone()]);
+        wait_for_loads(&mut app);
+        let notice = |app: &App| app.tab().disk_notice;
+        let i = app.active;
+
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        wait_until(&mut app, |app| app.tab().doc.rope == "one\ntwo\n");
+        assert!(
+            !app.tab().doc.is_dirty(),
+            "no unsaved changes: reloaded quietly"
+        );
+        assert_eq!(notice(&app), None);
+
+        app.tab_mut().doc.replace_selection("x", EditKind::Typing);
+        std::fs::write(&path, "three\n").unwrap();
+        wait_until(&mut app, |app| notice(app).is_some());
+        assert!(matches!(notice(&app), Some(DiskNotice::Changed(_))));
+        app.answer_disk_notice(i, DiskAnswer::Keep);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.finished_jobs();
+        assert_eq!(
+            notice(&app),
+            None,
+            "kept: not asked again for the same version"
+        );
+        assert_eq!(app.tab().doc.rope, "xone\ntwo\n");
+
+        std::fs::write(&path, "four\n").unwrap();
+        wait_until(&mut app, |app| notice(app).is_some());
+        app.answer_disk_notice(i, DiskAnswer::Reload);
+        wait_until(&mut app, |app| app.tab().doc.rope == "four\n");
+        assert!(!app.tab().doc.is_dirty());
+        assert!(app.tab_mut().doc.undo());
+        assert_eq!(
+            app.tab().doc.rope,
+            "xone\ntwo\n",
+            "Ctrl+Z gets the edits back"
+        );
+
+        // Our own save isn't a change by another program.
+        let id = app.tab().id;
+        app.save(id, false);
+        wait_until(&mut app, |app| !app.tab().busy);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.finished_jobs();
+        assert_eq!(notice(&app), None);
+        assert!(!app.tab().doc.is_dirty());
+
+        std::fs::remove_file(&path).unwrap();
+        wait_until(&mut app, |app| notice(app) == Some(DiskNotice::Gone));
+        app.answer_disk_notice(i, DiskAnswer::Keep);
+        assert!(
+            app.tab().doc.is_dirty(),
+            "kept a deleted file: Save writes it back"
+        );
+        assert!(app.errors.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

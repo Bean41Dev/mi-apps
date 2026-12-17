@@ -1,10 +1,14 @@
 //! File I/O, all off the UI thread: loading, saving, and the portal file dialogs. Results come
 //! back through a channel that the app drains every frame.
 
+use std::collections::HashMap;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use eframe::egui;
 use ropey::Rope;
@@ -22,9 +26,42 @@ pub enum Pick {
     Folder,
 }
 
+/// What a file on disk looks like, to notice when another program changes it: a new
+/// modification time or size, or a new inode when a tool replaces the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Stamp {
+    modified: (i64, i64),
+    len: u64,
+    inode: (u64, u64),
+}
+
+/// None when the file isn't there (or can't be looked at).
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(Stamp {
+        modified: (m.mtime(), m.mtime_nsec()),
+        len: m.size(),
+        inode: (m.dev(), m.ino()),
+    })
+}
+
+/// Reads and decodes a file, with its stamp taken first: if it changes while being read,
+/// the watcher still sees a newer stamp afterwards.
+fn read(path: &Path) -> io::Result<Loaded> {
+    let stamp = stamp(path);
+    let mut loaded = decode(path.to_path_buf(), std::fs::read(path)?);
+    loaded.stamp = stamp;
+    Ok(loaded)
+}
+
 pub enum Done {
     Loaded {
         path: PathBuf,
+        result: io::Result<Loaded>,
+    },
+    /// An open file read again after it changed on disk.
+    Reloaded {
+        tab: u64,
         result: io::Result<Loaded>,
     },
     Saved {
@@ -33,7 +70,11 @@ pub enum Done {
         /// `Doc::state` when the save started.
         state: Option<u64>,
         result: io::Result<()>,
+        /// The file as saved, so the watcher doesn't take our own save for someone else's.
+        stamp: Option<Stamp>,
     },
+    /// A watched file changed on disk (None: it's gone).
+    OnDisk { path: PathBuf, stamp: Option<Stamp> },
     Picked {
         pick: Pick,
         /// Err: no portal, so ask for a path in the app instead.
@@ -45,12 +86,33 @@ pub struct Jobs {
     tx: Sender<Done>,
     rx: Receiver<Done>,
     ctx: egui::Context,
+    /// The files the watcher checks.
+    watched: Arc<Mutex<Vec<PathBuf>>>,
 }
+
+/// How often the watcher looks at the open files.
+const WATCH_EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
 
 impl Jobs {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, ctx }
+        let watched = Arc::new(Mutex::new(Vec::new()));
+        let (list, out, repaint) = (Arc::clone(&watched), tx.clone(), ctx.clone());
+        thread::spawn(move || watch(&list, &out, &repaint));
+        Self {
+            tx,
+            rx,
+            ctx,
+            watched,
+        }
+    }
+
+    /// The files to watch for changes by other programs.
+    pub fn watch(&self, paths: Vec<PathBuf>) {
+        let mut watched = self.watched.lock().unwrap();
+        if *watched != paths {
+            *watched = paths;
+        }
     }
 
     fn spawn(&self, job: impl FnOnce() -> Done + Send + 'static) {
@@ -68,8 +130,15 @@ impl Jobs {
 
     pub fn load(&self, path: PathBuf) {
         self.spawn(move || Done::Loaded {
-            result: std::fs::read(&path).map(|bytes| decode(path.clone(), bytes)),
+            result: read(&path),
             path,
+        });
+    }
+
+    pub fn reload(&self, tab: u64, path: PathBuf) {
+        self.spawn(move || Done::Reloaded {
+            tab,
+            result: read(&path),
         });
     }
 
@@ -83,11 +152,15 @@ impl Jobs {
         bom: bool,
         state: Option<u64>,
     ) {
-        self.spawn(move || Done::Saved {
-            result: mi_kit::fs::write_atomic(&path, &encode(&rope, eol, bom)),
-            tab,
-            path,
-            state,
+        self.spawn(move || {
+            let result = mi_kit::fs::write_atomic(&path, &encode(&rope, eol, bom));
+            Done::Saved {
+                stamp: stamp(&path),
+                result,
+                tab,
+                path,
+                state,
+            }
         });
     }
 
@@ -104,6 +177,28 @@ impl Jobs {
             };
             Done::Picked { pick, result }
         });
+    }
+}
+
+/// Looks at the watched files every `WATCH_EVERY` and reports the ones that look different
+/// from the last look (and each new one once). Ends when the app is gone.
+fn watch(list: &Arc<Mutex<Vec<PathBuf>>>, out: &Sender<Done>, ctx: &egui::Context) {
+    let mut seen: HashMap<PathBuf, Option<Stamp>> = HashMap::new();
+    // The app holds the other reference.
+    while Arc::strong_count(list) > 1 {
+        thread::sleep(WATCH_EVERY);
+        let paths = list.lock().unwrap().clone();
+        seen.retain(|p, _| paths.contains(p));
+        for path in paths {
+            let now = stamp(&path);
+            if seen.get(&path) != Some(&now) {
+                seen.insert(path.clone(), now);
+                if out.send(Done::OnDisk { path, stamp: now }).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        }
     }
 }
 
@@ -142,6 +237,7 @@ pub fn decode(path: PathBuf, mut bytes: Vec<u8>) -> Loaded {
         bom,
         read_only,
         max_cols,
+        stamp: None,
     }
 }
 

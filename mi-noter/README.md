@@ -8,6 +8,8 @@ stays responsive while you edit them.
 - **Tabs**: open several files; a ● marks unsaved changes, and closing or quitting asks
   before anything is lost. A toolbar for New, Open and Save; double-click next to the tabs
   for a new file. The files you had open come back the next time you start mi-noter.
+- **Files changed by other programs** reload by themselves; if you have unsaved changes,
+  mi-noter asks first.
 - **Editing**: line numbers, current-line highlight, mouse and keyboard selection, clipboard,
   undo/redo (a word at a time), automatic indentation, Tab/Shift+Tab to indent selected
   lines, and input methods for languages like Japanese or Chinese.

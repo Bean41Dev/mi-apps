@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.6.0 (2026-12-17)
+
 ### Added
 
 - Word wrap: View > Word Wrap or the new toolbar button breaks long lines at the window's

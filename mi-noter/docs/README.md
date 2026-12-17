@@ -46,8 +46,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   Colours: base16-ocean.dark with the dark theme, InspiredGitHub with the light one.
 - **Find in files** (Ctrl+Shift+F or Edit menu, a resizable panel at the bottom):
   - The query has the same Aa / W / .* options as Find. The folder defaults to the current
-    file's (Browse… opens the desktop's folder dialog, or the path box without a portal); the
-    filter takes file name globs (`*.rs, *.toml`, `*` and `?`), all files when empty.
+    file's (Browse… opens the desktop's folder dialog, or the path box without a portal).
+    Depth limits the folder levels: 1 searches only that folder, 2 also its subfolders, ∞ (0,
+    the default) all of them. The filter takes file name globs (`*.rs, *.toml`, `*` and `?`),
+    all files when empty.
   - Searches the files on disk (not unsaved changes in open tabs), skipping hidden folders
     (`.git`…), symlinked folders, binary files (a NUL in the first 8000 bytes) and files over
     256 MB. Files that aren't UTF-8 are searched too.

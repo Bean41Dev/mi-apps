@@ -54,10 +54,18 @@ pub struct Search {
     pub progress: Arc<Progress>,
 }
 
+/// Which files to search.
+pub struct Files {
+    pub root: PathBuf,
+    /// File name globs; all files when empty.
+    pub globs: Vec<String>,
+    /// Folder levels to search: 1 is only `root` itself, 2 also its subfolders…; 0 is all.
+    pub depth: usize,
+}
+
 impl Search {
-    /// Searches the files below `root` whose names match one of `globs` (all files when
-    /// empty). Hidden folders and symlinked folders are skipped.
-    pub fn start(ctx: &egui::Context, root: PathBuf, re: Regex, globs: Vec<String>) -> Self {
+    /// Searches `files`. Hidden folders and symlinked folders are skipped.
+    pub fn start(ctx: &egui::Context, files: Files, re: Regex) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Progress::default());
@@ -69,7 +77,7 @@ impl Search {
             ctx.clone(),
         );
         thread::spawn(move || {
-            run(&root, &re, &globs, &out, &cancel2, &progress2, &ctx);
+            run(&files, &re, &out, &cancel2, &progress2, &ctx);
             done2.store(true, Ordering::Relaxed);
             ctx.request_repaint();
         });
@@ -103,9 +111,8 @@ impl Drop for Search {
 
 /// One thread walks the folder, the others (one per core) read and search the files it finds.
 fn run(
-    root: &Path,
+    files: &Files,
     re: &Regex,
-    globs: &[String],
     out: &Sender<FileHits>,
     cancel: &AtomicBool,
     progress: &Progress,
@@ -115,7 +122,7 @@ fn run(
     let (paths_tx, paths_rx) = sync_channel(1024);
     let paths_rx = Mutex::new(paths_rx);
     thread::scope(|s| {
-        s.spawn(move || walk(root, globs, &paths_tx, cancel));
+        s.spawn(move || walk(files, &paths_tx, cancel));
         for _ in 0..workers {
             let (out, paths_rx) = (out.clone(), &paths_rx);
             s.spawn(move || {
@@ -141,9 +148,11 @@ fn run(
     });
 }
 
-fn walk(root: &Path, globs: &[String], paths: &SyncSender<PathBuf>, cancel: &AtomicBool) {
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
+fn walk(files: &Files, paths: &SyncSender<PathBuf>, cancel: &AtomicBool) {
+    let globs = &files.globs;
+    // Each folder with its level: the root is 1.
+    let mut folders = vec![(files.root.clone(), 1)];
+    while let Some((folder, level)) = folders.pop() {
         let Ok(entries) = fs::read_dir(&folder) else {
             continue;
         };
@@ -161,8 +170,9 @@ fn walk(root: &Path, globs: &[String], paths: &SyncSender<PathBuf>, cancel: &Ato
             let path = entry.path();
             if kind.is_dir() {
                 // Not followed when symlinked: `file_type` doesn't follow links, so no loops.
-                if !name.as_encoded_bytes().starts_with(b".") {
-                    folders.push(path);
+                let deeper_allowed = files.depth == 0 || level < files.depth;
+                if deeper_allowed && !name.as_encoded_bytes().starts_with(b".") {
+                    folders.push((path, level + 1));
                 }
             } else if (kind.is_file() || (kind.is_symlink() && path.is_file()))
                 && (globs.is_empty()
@@ -324,6 +334,8 @@ pub struct FindInFiles {
     query: Query,
     pub folder: String,
     filter: String,
+    /// Folder levels to search, 0 for all.
+    depth: usize,
     focus: bool,
     error: Option<String>,
     search: Option<Search>,
@@ -381,7 +393,12 @@ impl FindInFiles {
             .map(str::to_owned)
             .collect();
         self.root = root.clone();
-        self.search = Some(Search::start(ctx, root, re, globs));
+        let files = Files {
+            root,
+            globs,
+            depth: self.depth,
+        };
+        self.search = Some(Search::start(ctx, files, re));
     }
 
     fn take_results(&mut self) {
@@ -403,7 +420,7 @@ impl FindInFiles {
             let query = ui.add(
                 egui::TextEdit::singleline(&mut self.query.text)
                     .hint_text("Find in files")
-                    .desired_width(240.0),
+                    .desired_width(200.0),
             );
             if std::mem::take(&mut self.focus) {
                 query.request_focus();
@@ -422,14 +439,29 @@ impl FindInFiles {
                 }
             }
             ui.label("in");
+            // The folder takes what's left after the controls to its right (Browse…, Depth,
+            // the filter, Search and ✕: about 470 points), so the row fits narrow windows.
+            let folder_width = (ui.available_width() - 470.0).clamp(120.0, 400.0);
             let folder = ui.add(
                 egui::TextEdit::singleline(&mut self.folder)
                     .hint_text("Folder")
-                    .desired_width(260.0),
+                    .desired_width(folder_width),
             );
             if ui.button("Browse…").clicked() {
                 action = Action::PickFolder;
             }
+            ui.label("Depth");
+            ui.add(
+                egui::DragValue::new(&mut self.depth)
+                    .range(0..=99)
+                    .speed(0.05)
+                    .custom_formatter(|n, _| if n == 0.0 { "∞".into() } else { n.to_string() })
+                    .custom_parser(|s| match s.trim() {
+                        "" | "∞" => Some(0.0),
+                        s => s.parse().ok(),
+                    }),
+            )
+            .on_hover_text("Folder levels to search: 1 = only this folder, 2 = also its subfolders, ∞ (0) = all");
             let filter = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text("Files, e.g. *.rs, *.toml")
@@ -643,14 +675,17 @@ mod tests {
         root
     }
 
-    fn search(root: &Path, globs: &[&str]) -> (Vec<(String, usize, Range<usize>)>, usize) {
-        let globs = globs.iter().map(|g| g.to_string()).collect();
-        let s = Search::start(
-            &egui::Context::default(),
-            root.to_path_buf(),
-            re("needle"),
-            globs,
-        );
+    fn search(
+        root: &Path,
+        globs: &[&str],
+        depth: usize,
+    ) -> (Vec<(String, usize, Range<usize>)>, usize) {
+        let files = Files {
+            root: root.to_path_buf(),
+            globs: globs.iter().map(|g| g.to_string()).collect(),
+            depth,
+        };
+        let s = Search::start(&egui::Context::default(), files, re("needle"));
         while !s.is_done() {
             thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -670,7 +705,7 @@ mod tests {
     #[test]
     fn searches_a_folder_skipping_hidden_binary_and_symlinked_folders() {
         let root = tree("all");
-        let (found, skipped) = search(&root, &[]);
+        let (found, skipped) = search(&root, &[], 0);
         assert_eq!(
             found,
             [
@@ -681,8 +716,27 @@ mod tests {
             "the BOM doesn't count as a column; .git, the binary and the loop are skipped"
         );
         assert_eq!(skipped, 1, "the binary file");
-        let (found, _) = search(&root, &["*.rs"]);
+        let (found, _) = search(&root, &["*.rs"], 0);
         assert_eq!(found, [("a.rs".to_owned(), 0, 3..9)]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn depth_limits_the_folder_levels() {
+        let root = tree("depth");
+        fs::create_dir_all(root.join("sub/deeper")).unwrap();
+        fs::write(root.join("sub/deeper/g.txt"), "needle\n").unwrap();
+        let names = |depth| {
+            let (found, _) = search(&root, &["*.txt"], depth);
+            found.into_iter().map(|(name, ..)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(1), ["f.txt"], "only the folder itself");
+        assert_eq!(names(2), ["f.txt", "sub/b.txt"], "and its subfolders");
+        assert_eq!(
+            names(0),
+            ["f.txt", "sub/b.txt", "sub/deeper/g.txt"],
+            "0: all levels"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -6,8 +6,9 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ### Added
 
-- Find in Files (Ctrl+Shift+F): search a folder (optionally only some file types), with
-  results streaming in as it searches; click a result to open the file at the match.
+- Find in Files (Ctrl+Shift+F): search a folder (optionally only some file types, and only so
+  many folder levels deep), with results streaming in as it searches; click a result to open
+  the file at the match.
 
 ## 0.3.0 (2026-12-17)
 

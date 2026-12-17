@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::recent::state_path;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     /// In tab order.
     pub paths: Vec<PathBuf>,

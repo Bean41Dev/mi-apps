@@ -93,7 +93,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     one it asks for a token itself, which KWin refuses (the requester isn't the active
     window), so the window is only highlighted in the task bar.
 - **Last session**: the files open when mi-noter quits (tab order and the active tab) open
-  again at the next start without files. Started with files, it opens only those. Files are
+  again at the next start. Started with files ("Open with", the command line), those open
+  after the session's tabs (one that's among them just becomes active), and the last one is
+  active: they wait for the session so the tab order stays as it was. Files are
   restored one after another to keep their order; one that's gone since is skipped
   quietly; restored files don't reshuffle Open Recent. Untitled tabs and unsaved changes
   aren't kept (yet). Saved on exit to `$XDG_STATE_HOME/mi-noter/session`, one path per line,

@@ -478,6 +478,9 @@ struct App {
     restoring: Option<PathBuf>,
     /// The tab to make active once the session is restored.
     restore_active: Option<PathBuf>,
+    /// Files from the command line, opened once the session is back: after its tabs, and
+    /// active.
+    after_restore: Vec<PathBuf>,
     /// The open files when quitting started: the quit closes the tabs one by one.
     quit_session: Option<session::Session>,
     /// Dropped files and coming to the front, on Wayland.
@@ -525,28 +528,24 @@ impl App {
             restore: VecDeque::new(),
             restoring: None,
             restore_active: None,
+            after_restore: Vec::new(),
             quit_session: None,
             wayland: None,
             instance: None,
             window_title: String::new(),
         };
         app.add_tab(Doc::new(None), 0);
-        // Started with files ("Open with", the command line): just those, in a window of their
-        // own. Otherwise the files open when mi-noter last quit.
-        if paths.is_empty() {
-            app.restore = session.paths.into();
-            app.restore_active = session.active;
-            app.next_restore();
-        }
-        for path in paths {
-            app.create_missing.insert(path.clone());
-            app.open_path(path);
-        }
+        // The files open when mi-noter last quit, then any from the command line ("Open with"):
+        // there's one window for all launches.
+        app.restore = session.paths.into();
+        app.restore_active = session.active;
+        app.after_restore = paths;
+        app.next_restore();
         app
     }
 
     /// Opens the next file of the last session, or, when they're all done, activates the tab
-    /// that was active.
+    /// that was active and opens the files from the command line.
     fn next_restore(&mut self) {
         while let Some(path) = self.restore.pop_front() {
             if self.index_of_path(&path).is_none() {
@@ -562,6 +561,12 @@ impl App {
             .and_then(|p| self.index_of_path(&p))
         {
             self.active = i;
+        }
+        for path in std::mem::take(&mut self.after_restore) {
+            if self.index_of_path(&path).is_none() {
+                self.create_missing.insert(path.clone());
+            }
+            self.open_path(path);
         }
     }
 
@@ -1781,14 +1786,21 @@ mod tests {
             "what gets saved on quit"
         );
 
+        // Started with files: the session, then those files, the last one active; one that's
+        // in the session already just becomes active.
         let last = session::Session {
-            paths: vec![a, c],
-            active: None,
+            paths: vec![a.clone(), c],
+            active: Some(a.clone()),
         };
-        let (_, mut app) = app_with(last, vec![b]);
+        let (_, mut app) = app_with(last.clone(), vec![b]);
         wait_for_loads(&mut app);
         let titles: Vec<_> = app.tabs.iter().map(Tab::title).collect();
-        assert_eq!(titles, ["b.txt"], "started with a file: only that file");
+        assert_eq!(titles, ["a.txt", "c.txt", "b.txt"]);
+        assert_eq!(app.tab().title(), "b.txt");
+        let (_, mut app) = app_with(last, vec![dir.join("c.txt")]);
+        wait_for_loads(&mut app);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tab().title(), "c.txt");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -4,6 +4,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Fixed
+
+- Opening a file while mi-noter isn't running (from a terminal or "Open with") brings back
+  the files that were open last time too, instead of only that file.
+
 ## 0.5.0 (2026-12-17)
 
 ### Added

@@ -15,6 +15,8 @@ stays responsive while you edit them.
   line (`#!/bin/sh`), in colours that follow the light or dark theme.
 - **Find and replace** (Ctrl+F / Ctrl+H): match case, whole word, regular expressions with
   `$1` groups in replacements, all matches highlighted, replace one or all.
+- **Find in files** (Ctrl+Shift+F): search a folder, optionally only files like `*.rs`;
+  results stream in grouped by file, and a click opens the file at the match.
 - **Go to line** (Ctrl+G) and **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0).
 - **Keeps your files as they were**: LF or CRLF line endings and a UTF-8 byte order mark are
   kept on save, permissions and symlinks too. Files that aren't UTF-8 open read-only rather

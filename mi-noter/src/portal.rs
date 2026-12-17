@@ -19,6 +19,13 @@ pub fn open_files(title: &str, folder: Option<&Path>) -> zbus::Result<Option<Vec
     choose("OpenFile", title, folder, options)
 }
 
+/// Like [`open_files`], for one folder.
+pub fn pick_folder(title: &str, folder: Option<&Path>) -> zbus::Result<Option<PathBuf>> {
+    let options = HashMap::from([("directory", true.into())]);
+    let paths = choose("OpenFile", title, folder, options)?;
+    Ok(paths.and_then(|paths| paths.into_iter().next()))
+}
+
 /// Like [`open_files`], for one file to save, suggesting `name`.
 pub fn save_file(title: &str, folder: Option<&Path>, name: &str) -> zbus::Result<Option<PathBuf>> {
     let options = HashMap::from([("current_name", name.into())]);

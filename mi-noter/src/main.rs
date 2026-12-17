@@ -5,9 +5,11 @@ mod find;
 mod highlight;
 mod portal;
 mod recent;
+mod search;
 mod settings;
 
 use std::collections::{HashSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -84,6 +86,7 @@ enum Command {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    FindInFiles,
     /// Open the file at this place in the recent list.
     OpenRecent(usize),
     ClearRecent,
@@ -94,8 +97,9 @@ const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
 /// variants come first. Undo, clipboard and Select All are keys of the editor itself.
-const SHORTCUTS: [(Modifiers, Key, Command); 19] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 20] = [
     (CMD_SHIFT, Key::S, Command::SaveAs),
+    (CMD_SHIFT, Key::F, Command::FindInFiles),
     (CMD_SHIFT, Key::Tab, Command::PreviousTab),
     (Modifiers::SHIFT, Key::F3, Command::FindPrevious),
     (CMD, Key::N, Command::New),
@@ -155,6 +159,21 @@ fn menu_path(path: &std::path::Path) -> String {
 /// The empty space behind the tabs.
 fn tab_bar_id() -> egui::Id {
     egui::Id::unique("tab_bar")
+}
+
+/// Selects `cols` (chars) of `line` (0-based), clamped to the text as it is now.
+fn select_at(tab: &mut Tab, line: usize, cols: Range<usize>) {
+    let rope = &tab.doc.rope;
+    let line = line.min(rope.len_lines() - 1);
+    let start = rope.line_to_char(line);
+    let text = rope.line(line);
+    let len = text.len_chars() - usize::from(text.chars().last() == Some('\n'));
+    tab.doc.sel = Selection {
+        anchor: start + cols.start.min(len),
+        head: start + cols.end.min(len),
+    };
+    tab.doc.break_undo_group();
+    tab.view.reveal();
 }
 
 /// The close ✕ of the tab with this id.
@@ -275,6 +294,9 @@ struct App {
     /// Ctrl+wheel and Ctrl+plus/minus; reset by Ctrl+0, not saved.
     zoom: f32,
     find: FindBar,
+    find_in_files: search::FindInFiles,
+    /// A Find in Files result being opened: select it once its file has loaded.
+    pending_select: Option<(PathBuf, usize, Range<usize>)>,
     /// Next or Previous asked for before the search had caught up with the text.
     pending_step: Option<bool>,
     /// The Go to line box, with what's typed in it.
@@ -318,6 +340,8 @@ impl App {
             reopen: Vec::new(),
             zoom: 1.0,
             find: FindBar::default(),
+            find_in_files: search::FindInFiles::default(),
+            pending_select: None,
             pending_step: None,
             goto: None,
             closing: VecDeque::new(),
@@ -376,6 +400,24 @@ impl App {
             _ => {
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
+            }
+        }
+    }
+
+    /// Opens `path` (or switches to its tab) and selects `cols` (chars) of `line` (0-based).
+    fn open_at(&mut self, path: PathBuf, line: usize, cols: Range<usize>) {
+        match self
+            .tabs
+            .iter()
+            .position(|t| t.doc.path.as_ref() == Some(&path))
+        {
+            Some(i) => {
+                self.active = i;
+                select_at(&mut self.tabs[i], line, cols);
+            }
+            None => {
+                self.pending_select = Some((path.clone(), line, cols));
+                self.open_path(path);
             }
         }
     }
@@ -493,6 +535,11 @@ impl App {
                             self.recent.add(&path);
                             let max_cols = loaded.max_cols;
                             self.add_tab(Doc::from_loaded(loaded), max_cols);
+                            if let Some((_, line, cols)) =
+                                self.pending_select.take_if(|(p, ..)| *p == path)
+                            {
+                                select_at(self.tab_mut(), line, cols);
+                            }
                         }
                         Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                             self.add_tab(Doc::new(Some(path)), 0);
@@ -548,11 +595,18 @@ impl App {
                     self.save(id, false);
                 }
             }
-            (Pick::Open, Ok(None)) => {}
+            (Pick::Folder, Ok(Some(paths))) => {
+                if let Some(folder) = paths.first() {
+                    self.find_in_files.folder = folder.display().to_string();
+                }
+            }
+            (Pick::Open | Pick::Folder, Ok(None)) => {}
             (Pick::SaveAs(_), Ok(None)) => self.stop_closing(),
             (pick, Err(_)) => {
                 let suggestion = match pick {
-                    Pick::Open => files::dialog_folder(self.tab().doc.path.as_deref()),
+                    Pick::Open | Pick::Folder => {
+                        files::dialog_folder(self.tab().doc.path.as_deref())
+                    }
                     Pick::SaveAs(id) => self.index(id).map(|i| {
                         let tab = &self.tabs[i];
                         tab.doc.path.clone().unwrap_or_else(|| {
@@ -603,6 +657,12 @@ impl App {
             Command::Find | Command::Replace => {
                 let tab = &self.tabs[self.active];
                 self.find.open(&tab.doc, command == Command::Replace);
+            }
+            Command::FindInFiles => {
+                let doc = &self.tabs[self.active].doc;
+                let folder = files::dialog_folder(doc.path.as_deref());
+                self.find_in_files
+                    .show(folder.as_deref(), &doc.selected_text());
             }
             Command::FindNext | Command::FindPrevious if !self.find.open => {
                 self.find.open(&self.tabs[self.active].doc, false);
@@ -683,6 +743,7 @@ impl App {
                 ui.separator();
                 item(ui, "Find…", "Ctrl+F", Command::Find);
                 item(ui, "Replace…", "Ctrl+H", Command::Replace);
+                item(ui, "Find in Files…", "Ctrl+Shift+F", Command::FindInFiles);
                 item(ui, "Go to Line…", "Ctrl+G", Command::GoToLine);
             });
             ui.menu_button("View", |ui| {
@@ -874,10 +935,10 @@ impl App {
             let modal = egui::Modal::new(egui::Id::unique("path_box")).show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(
-                    egui::RichText::new(if pick == Pick::Open {
-                        "Open file"
-                    } else {
-                        "Save as"
+                    egui::RichText::new(match pick {
+                        Pick::Open => "Open file",
+                        Pick::SaveAs(_) => "Save as",
+                        Pick::Folder => "Folder to search",
                     })
                     .strong(),
                 );
@@ -1049,6 +1110,24 @@ impl eframe::App for App {
             self.run(&ctx, Command::New);
         }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.find_in_files.open {
+            let action = egui::Panel::bottom("find_in_files")
+                .resizable(true)
+                .default_size(220.0)
+                .show(ui, |ui| self.find_in_files.ui(ui))
+                .inner;
+            match action {
+                search::Action::None => {}
+                search::Action::PickFolder => {
+                    let folder = Some(PathBuf::from(self.find_in_files.folder.trim()))
+                        .filter(|f| f.is_dir())
+                        .or_else(|| files::dialog_folder(self.tab().doc.path.as_deref()));
+                    self.jobs.pick(Pick::Folder, folder, String::new());
+                }
+                search::Action::Open(path, line, cols) => self.open_at(path, line, cols),
+                search::Action::Close => self.find_in_files.open = false,
+            }
+        }
 
         let tab = &mut self.tabs[self.active];
         let matches = self.find.matches(&ctx, tab.id, &tab.doc).to_vec();
@@ -1293,6 +1372,34 @@ mod tests {
         app.process_closing(&ctx);
         assert!(app.quit_now, "Don't Save lets the window close");
         assert!(app.index(dirty).is_none());
+    }
+
+    #[test]
+    fn opening_a_search_result_selects_the_match() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-open-at-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "first\nfind me here\n").unwrap();
+
+        let (_ctx, mut app) = app();
+        app.open_at(path.clone(), 1, 5..7);
+        for _ in 0..500 {
+            app.finished_jobs();
+            if app.loading == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            app.tab().doc.selected_text(),
+            "me",
+            "selected once the file loaded"
+        );
+
+        app.open_at(path, 0, 0..5);
+        assert_eq!(app.tabs.len(), 1, "an open file isn't opened twice");
+        assert_eq!(app.tab().doc.selected_text(), "first");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

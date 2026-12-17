@@ -44,6 +44,16 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   shell, Markdown, YAML, …). The language is picked from the file extension, then the file
   name (Makefile), then the first line (`#!/usr/bin/env python3`), again after Save As.
   Colours: base16-ocean.dark with the dark theme, InspiredGitHub with the light one.
+- **Find in files** (Ctrl+Shift+F or Edit menu, a resizable panel at the bottom):
+  - The query has the same Aa / W / .* options as Find. The folder defaults to the current
+    file's (Browse… opens the desktop's folder dialog, or the path box without a portal); the
+    filter takes file name globs (`*.rs, *.toml`, `*` and `?`), all files when empty.
+  - Searches the files on disk (not unsaved changes in open tabs), skipping hidden folders
+    (`.git`…), symlinked folders, binary files (a NUL in the first 8000 bytes) and files over
+    256 MB. Files that aren't UTF-8 are searched too.
+  - Results stream in while it runs, grouped by file with the matches highlighted; long lines
+    are cut around the first match. Stop cancels; it stops by itself at 100,000 matches.
+  - Clicking a line opens the file (or switches to its tab) and selects the match.
 - **Go to line** (Ctrl+G).
 - **Status bar**: Ln/Col, selection length (and lines), zoom, Read-only, line endings (LF,
   CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, the language, and a spinner while files are
@@ -93,6 +103,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `decode`/`encode` (BOM, CRLF, UTF-8 check) |
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
+| `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
 | `settings.rs` | `Settings`: load, parse, save |
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
@@ -136,6 +147,13 @@ Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the se
 - **Search** reruns whenever the text or the query changes, cancelling the previous run;
   stale highlights stay up until the new results arrive. Next/Previous and Replace wait until
   the results match the current text, so they never act on old positions.
+- **Find in Files** runs one walker thread (sorted folder listings) feeding a bounded queue,
+  and one search thread per core taking files from it; each finished file with matches is
+  sent to the panel at once, so results show up while the search goes on. It searches raw
+  bytes (`regex::bytes`), and converts match positions to the editor's char columns the way
+  `files::decode` reads the file (BOM dropped, invalid UTF-8 as one replacement char, CRLF).
+  Measured: 22,666 files (556 MB, files already in the disk cache) in 0.2 s, the first result
+  after 2 ms.
 - **Safe save** (`mi_kit::fs::write_atomic`): temp file + fsync + rename, keeping the
   permissions and group; symlinks are followed so they stay links; files with other hard
   links, other owners, or in folders we can't create files in are written in place instead.
@@ -175,5 +193,7 @@ Also:
   says so).
 - Each launch is its own window; opening a file from the file manager doesn't add a tab to a
   running mi-noter.
-- Not yet (see [TODO.md](TODO.md)): find in files, reloading files changed on disk, word wrap,
-  other encodings.
+- Not yet (see [TODO.md](TODO.md)): reloading files changed on disk, word wrap, other
+  encodings.
+- Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
+  it doesn't read `.gitignore` (it only skips hidden folders).

@@ -10,7 +10,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 ## Phase 2
 
 - [x] Syntax highlighting (`syntect`, visible lines only, cached per line)
-- [ ] Find in files (worker thread, cancellable, streaming results)
+- [x] Find in files (worker thread, cancellable, streaming results)
 - [ ] File changed on disk (inotify, offer reload)
 - [ ] Word wrap
 - [x] Recent files

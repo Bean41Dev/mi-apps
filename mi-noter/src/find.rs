@@ -22,16 +22,29 @@ pub struct Query {
 }
 
 impl Query {
-    pub fn build(&self) -> Result<Regex, regex::Error> {
-        let mut pattern = if self.regex {
+    fn pattern(&self) -> String {
+        let pattern = if self.regex {
             self.text.clone()
         } else {
             regex::escape(&self.text)
         };
         if self.whole_word {
-            pattern = format!(r"\b(?:{pattern})\b");
+            format!(r"\b(?:{pattern})\b")
+        } else {
+            pattern
         }
-        RegexBuilder::new(&pattern)
+    }
+
+    pub fn build(&self) -> Result<Regex, regex::Error> {
+        RegexBuilder::new(&self.pattern())
+            .case_insensitive(!self.case)
+            .multi_line(true)
+            .build()
+    }
+
+    /// The same search over raw bytes, for files on disk that may not be UTF-8.
+    pub fn build_bytes(&self) -> Result<regex::bytes::Regex, regex::Error> {
+        regex::bytes::RegexBuilder::new(&self.pattern())
             .case_insensitive(!self.case)
             .multi_line(true)
             .build()

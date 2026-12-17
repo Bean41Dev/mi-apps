@@ -18,6 +18,8 @@ pub enum Pick {
     Open,
     /// Save the tab with this id under the chosen name.
     SaveAs(u64),
+    /// The folder for Find in Files.
+    Folder,
 }
 
 pub enum Done {
@@ -97,6 +99,8 @@ impl Jobs {
                 Pick::SaveAs(_) => {
                     portal::save_file("Save As", folder, &name).map(|path| path.map(|p| vec![p]))
                 }
+                Pick::Folder => portal::pick_folder("Find in Files: Folder", folder)
+                    .map(|path| path.map(|p| vec![p])),
             };
             Done::Picked { pick, result }
         });

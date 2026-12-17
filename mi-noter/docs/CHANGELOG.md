@@ -15,6 +15,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Changed
 
 - Files opened from Find in Files results don't go into Open Recent.
+- Going to a find result, Go to line and paging jump straight there instead of scrolling
+  there in an animation.
 
 ## 0.3.0 (2026-12-17)
 

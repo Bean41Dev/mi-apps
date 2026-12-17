@@ -103,6 +103,9 @@ pub fn show(
     egui::ScrollArea::both()
         .id_salt(("editor", tab))
         .auto_shrink(false)
+        // Bringing the cursor into view (find results, Go to line, paging) jumps instead of
+        // egui's default animation. The mouse wheel keeps its own smooth scrolling.
+        .animated(false)
         .show_viewport(ui, |ui, viewport| {
             view.page_lines = ((viewport.height() / row_h) as usize).max(1);
             let size = vec2(

@@ -1333,8 +1333,9 @@ impl App {
                     .strong(),
                 );
                 let field = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                field.request_focus();
+                // Before taking the focus back: `lost_focus` reads the focus as it is now.
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                field.request_focus();
                 ui.weak("No file dialog is available on this desktop; type the full path.");
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1367,10 +1368,11 @@ impl App {
                         .hint_text(format!("1 – {lines}"))
                         .desired_width(160.0),
                 );
-                field.request_focus();
+                // Before taking the focus back: `lost_focus` reads the focus as it is now.
                 if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     done = Some(text.trim().parse::<usize>().ok());
                 }
+                field.request_focus();
             });
             if done.is_some() || modal.should_close() {
                 self.goto = None;
@@ -1926,6 +1928,29 @@ mod tests {
         frames.click(&mut app, close.center());
         assert!(app.index(first).is_none(), "the ✕ closes its own tab");
         assert_eq!(app.tab().id, second);
+    }
+
+    #[test]
+    fn go_to_line_moves_on_enter() {
+        let (ctx, mut app) = app();
+        app.tabs[0]
+            .doc
+            .replace(0..0, "one\ntwo\nthree\nfour", EditKind::Other);
+        let mut frames = Frames { ctx, time: 0.0 };
+        frames.run(&mut app, vec![]);
+        app.run(&frames.ctx.clone(), Command::GoToLine);
+        frames.run(&mut app, vec![]);
+        frames.run(&mut app, vec![egui::Event::Text("3".into())]);
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frames.run(&mut app, vec![enter]);
+        assert!(app.goto.is_none(), "Enter closes the box");
+        assert_eq!(editor::line_col(&app.tab().doc), (3, 1));
     }
 
     #[test]

@@ -12,6 +12,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ### Fixed
 
+- Go to line: Enter now goes to the line (it did nothing). The same fix applies to
+  typing a path when no file dialog is available.
 - Opening a file while mi-noter isn't running (from a terminal or "Open with") brings back
   the files that were open last time too, instead of only that file.
 

@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.7.0 (2026-12-17)
+
 ### Added
 
 - Several carets: Ctrl+click adds a caret (or removes one), Ctrl+Shift+click puts a caret on

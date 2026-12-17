@@ -4,7 +4,9 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
-First release (0.1.0).
+## 0.1.0 (2026-12-17)
+
+First release.
 
 - **Tabs**: new, open (several files at once), save, save as, close; ● marks unsaved
   changes, and closing or quitting asks before anything is lost.

@@ -42,6 +42,14 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - Ctrl+Backspace/Delete delete a word.
   - IME: the composition is drawn at the cursor and only becomes text when committed.
   - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is).
+  - Word wrap (View > Word Wrap, saved, for all tabs): long lines continue on the next screen
+    row, breaking after the last space that fits, or mid-word for a word longer than the
+    window. Continuation rows have no line number. Up/Down and PgUp/PgDn move by screen rows;
+    Home/End go to the start/end of the whole line. Rows are counted in columns (the font
+    is monospace), so the scroll height is known without laying out the file. An edit
+    recounts only the lines it changed (the document reports the unchanged text before and
+    after it); turning wrap on or resizing the window recounts all, about 30 ms per 100k
+    lines.
 - **Find and replace** (Ctrl+F / Ctrl+H, a bar at the bottom):
   - Match case, whole word, regular expression ([`regex`](https://docs.rs/regex) syntax,
     `^`/`$` match at line breaks, `$1`/`${name}` in the replacement).
@@ -245,6 +253,8 @@ Also:
 - Started from a terminal that doesn't pass an activation token (Ghostty, for one) while
   mi-noter runs, the file opens as a tab but the window is only highlighted in the task bar:
   on Wayland only the compositor decides, and it wants a token from what you last used.
-- Not yet (see [TODO.md](TODO.md)): word wrap, other encodings.
+- Not yet (see [TODO.md](TODO.md)): other encodings.
+- Word wrap counts every char as one column, so wide chars (CJK, emoji) can run past the
+  window's edge.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
   it doesn't read `.gitignore` (it only skips hidden folders).

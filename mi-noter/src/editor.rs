@@ -1,7 +1,11 @@
 //! The editor widget. Only the visible lines are laid out and drawn, so the cost of a frame
 //! doesn't grow with the size of the file. Handles keyboard, mouse, clipboard and IME input.
+//!
+//! Word wrap counts columns: the editor font is monospace, so a screen row holds a fixed
+//! number of chars, and the rows of every line can be counted without laying them out.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, EventFilter, FontId, Galley, Id, ImeEvent, Key, Pos2,
@@ -16,6 +20,8 @@ pub struct Style {
     pub font: FontId,
     pub tab_width: usize,
     pub insert_spaces: bool,
+    /// Wrap long lines at the window's width.
+    pub wrap: bool,
 }
 
 /// Per-tab editor state that isn't part of the document.
@@ -34,6 +40,17 @@ pub struct View {
     /// Click count (for double and triple clicks), time and position of the last press.
     clicks: (u32, f64, usize),
     pub highlight: Highlight,
+    /// Screen rows of the lines while wrapping.
+    wrap: Option<Wrap>,
+}
+
+/// Where each line starts on screen when long lines wrap at `cols` columns: `starts[i]` is
+/// the first row of line `i`, and the last entry is the total.
+#[derive(Default)]
+struct Wrap {
+    cols: usize,
+    tab_width: usize,
+    starts: Vec<usize>,
 }
 
 impl View {
@@ -50,6 +67,82 @@ impl View {
     pub fn reveal(&mut self) {
         self.reveal_cursor = true;
         self.preferred_x = None;
+    }
+
+    /// The screen row `line` starts on.
+    fn line_row(&self, line: usize) -> usize {
+        self.wrap.as_ref().map_or(line, |w| w.starts[line])
+    }
+
+    fn total_rows(&self, n_lines: usize) -> usize {
+        self.wrap
+            .as_ref()
+            .map_or(n_lines, |w| w.starts[w.starts.len() - 1])
+    }
+
+    /// The line on screen row `row` (the last one below the text), and the row within it.
+    fn row_line(&self, row: usize, n_lines: usize) -> (usize, usize) {
+        let line = match &self.wrap {
+            None => row,
+            Some(w) => w.starts.partition_point(|&s| s <= row) - 1,
+        }
+        .min(n_lines - 1);
+        (line, row - self.line_row(line))
+    }
+}
+
+/// Catches up with changes to the text (from the editor or elsewhere: find bar, reload) and
+/// to the wrap width. Runs before anything reads the rows, and after every edit.
+fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
+    let changed = doc.take_changed();
+    let rope = &doc.rope;
+    // The first changed line, and the first line after it that is unchanged: one whose line
+    // break before it is in the unchanged tail.
+    let changed = changed.map(|(from, tail)| {
+        let len = rope.len_chars();
+        let line = rope.char_to_line(from.min(len));
+        (line, rope.char_to_line(len - tail.min(len)) + 1)
+    });
+    if let Some((line, _)) = changed {
+        view.highlight.invalidate_from(line);
+    }
+    let Some(cols) = cols else {
+        view.wrap = None;
+        return;
+    };
+    let w = view.wrap.get_or_insert_with(Wrap::default);
+    if (w.cols, w.tab_width) != (cols, tab_width) || w.starts.is_empty() {
+        let mut row = 0;
+        let starts = std::iter::once(0)
+            .chain(rope.lines().map(|l| {
+                row += rows_of(l, cols, tab_width);
+                row
+            }))
+            .collect();
+        *w = Wrap {
+            cols,
+            tab_width,
+            starts,
+        };
+    } else if let Some((line, unchanged)) = changed {
+        // Lines above the change keep their rows, the changed ones are counted again, and
+        // the unchanged ones below keep their counts, shifted.
+        let tail = rope.len_lines() - unchanged;
+        let keep = w.starts.len() - 1 - tail;
+        let mut row = w.starts[line];
+        let fresh: Vec<usize> = rope
+            .lines_at(line)
+            .take(unchanged - line)
+            .map(|l| {
+                row += rows_of(l, cols, tab_width);
+                row
+            })
+            .collect();
+        let delta = row as isize - w.starts[keep] as isize;
+        for s in &mut w.starts[keep + 1..] {
+            *s = s.wrapping_add_signed(delta);
+        }
+        w.starts.splice(line + 1..=keep, fresh);
     }
 }
 
@@ -71,11 +164,19 @@ pub fn show(
     let (row_h, char_w) = ui
         .ctx()
         .fonts_mut(|f| (f.row_height(font), f.glyph_width(font, ' ')));
+    let gutter_w = |n_lines: usize| (n_lines.to_string().len().max(3) as f32 + 1.5) * char_w;
+    // One column spare for the cursor after a full row.
+    let wrap = style.wrap.then(|| {
+        let text_w = ui.available_width() - gutter_w(doc.rope.len_lines()) - PAD;
+        (text_w / char_w - 1.0).max(1.0) as usize
+    });
     let metrics = Metrics {
         font: font.clone(),
         tab_width: style.tab_width,
         row_h,
+        wrap,
     };
+    sync(doc, view, wrap, style.tab_width);
 
     let focused = ui.memory(|m| m.has_focus(id));
     if focused {
@@ -88,17 +189,12 @@ pub fn show(
         ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         for event in ui.input(|i| i.filtered_events(&filter)) {
             on_event(ui, doc, view, style, &metrics, &event);
+            sync(doc, view, wrap, style.tab_width);
         }
-    }
-    // Here, not inside the event loop: the find bar and the menus also edit the text.
-    if let Some(at) = doc.take_changed_from() {
-        let line = doc.rope.char_to_line(at.min(doc.len_chars()));
-        view.highlight.invalidate_from(line);
     }
 
     let n_lines = doc.rope.len_lines();
-    let digits = n_lines.to_string().len().max(3);
-    let gutter_w = (digits as f32 + 1.5) * char_w;
+    let gutter_w = gutter_w(n_lines);
 
     egui::ScrollArea::both()
         .id_salt(("editor", tab))
@@ -108,10 +204,17 @@ pub fn show(
         .animated(false)
         .show_viewport(ui, |ui, viewport| {
             view.page_lines = ((viewport.height() / row_h) as usize).max(1);
-            let size = vec2(
+            let total_rows = view.total_rows(n_lines);
+            let width = match wrap {
+                Some(_) => viewport.width(),
                 // At least the view, so clicks right of or below the text still land.
-                (gutter_w + PAD + (view.max_cols as f32 + 4.0) * char_w).max(viewport.width()),
-                (n_lines as f32 * row_h + row_h).max(viewport.height()),
+                None => {
+                    (gutter_w + PAD + (view.max_cols as f32 + 4.0) * char_w).max(viewport.width())
+                }
+            };
+            let size = vec2(
+                width,
+                (total_rows as f32 * row_h + row_h).max(viewport.height()),
             );
             let rect = Rect::from_min_size(ui.max_rect().min, size);
             ui.allocate_rect(rect, Sense::hover());
@@ -120,63 +223,86 @@ pub fn show(
             let text_origin = rect.min + vec2(gutter_w + PAD, 0.0);
 
             on_pointer(ui, doc, view, &metrics, &response, text_origin, clip);
+            // A middle-click paste may have changed the text.
+            sync(doc, view, wrap, style.tab_width);
+            let n_lines = doc.rope.len_lines();
 
             let painter = ui.painter();
             let visuals = ui.visuals();
             painter.rect_filled(clip, 0.0, visuals.extreme_bg_color);
 
-            let first = (viewport.min.y / row_h).floor().max(0.0) as usize;
-            let end = ((viewport.max.y / row_h).ceil() as usize + 1).min(n_lines);
-            let highlight = &mut view.highlight;
-            highlight.prepare(ui.ctx(), &doc.rope, first..end, visuals.dark_mode);
+            let row_at = |y: f32| (y / row_h).max(0.0) as usize;
+            let first = view.row_line(row_at(viewport.min.y), n_lines).0;
+            let end = view.row_line(row_at(viewport.max.y), n_lines).0 + 1;
+            let line_y = |view: &View, line: usize| rect.min.y + view.line_row(line) as f32 * row_h;
+            view.highlight
+                .prepare(ui.ctx(), &doc.rope, first..end, visuals.dark_mode);
             let sel = doc.sel.range();
             let head_line = doc.rope.char_to_line(doc.sel.head);
             let text_color = visuals.text_color();
             let match_color = visuals.warn_fg_color.gamma_multiply(0.3);
             let mut cursor_rect = None;
             for line in first..end {
-                let y = rect.min.y + line as f32 * row_h;
+                let top = pos2(text_origin.x, line_y(view, line));
                 let start = doc.rope.line_to_char(line);
                 let text = line_text(&doc.rope, line);
-                let galley = match highlight.spans(line) {
+                let laid = match view.highlight.spans(line) {
                     Some(spans) => metrics.layout_spans(ui, text, spans, text_color),
                     None => metrics.layout(ui, text, text_color),
                 };
                 view.max_cols = view
                     .max_cols
-                    .max((galley.size().x / char_w).ceil() as usize);
-                let x_at =
-                    |c: usize| text_origin.x + x_in_line(&galley, text, c - start, style.tab_width);
+                    .max((laid.galley.size().x / char_w).ceil() as usize);
+                let pos_at = |c: usize| top + laid.pos(text, c - start, style.tab_width);
                 let line_end = start + text.len_chars();
-                // A highlight covering the line break gets a little tail past the text.
+                // Rects covering a highlight, one per screen row. One covering the line break
+                // gets a little tail past the text.
                 let span = |r: &Range<usize>| {
                     if r.start > line_end || r.end <= start {
-                        return None;
+                        return Vec::new();
                     }
                     let (a, b) = (r.start.max(start), r.end.min(line_end));
                     let tail = if r.end > line_end { char_w * 0.6 } else { 0.0 };
-                    (a < b || tail > 0.0).then(|| {
-                        Rect::from_min_max(pos2(x_at(a), y), pos2(x_at(b) + tail, y + row_h))
-                    })
+                    if a == b && tail == 0.0 {
+                        return Vec::new();
+                    }
+                    let (pa, pb) = (pos_at(a), pos_at(b));
+                    let rows = ((pb.y - pa.y) / row_h).round() as usize;
+                    (0..=rows)
+                        .map(|i| {
+                            let y = pa.y + i as f32 * row_h;
+                            let x0 = if i == 0 { pa.x } else { top.x };
+                            let x1 = if i == rows {
+                                pb.x + tail
+                            } else {
+                                let row = ((y - top.y) / row_h).round() as usize;
+                                top.x + laid.galley.rows[row].rect().max.x
+                            };
+                            Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h))
+                        })
+                        .collect()
                 };
 
                 if line == head_line && sel.is_empty() {
-                    let full = Rect::from_min_size(pos2(clip.min.x, y), vec2(clip.width(), row_h));
+                    let full = Rect::from_min_size(
+                        pos2(clip.min.x, top.y),
+                        vec2(clip.width(), laid.galley.size().y.max(row_h)),
+                    );
                     painter.rect_filled(full, 0.0, visuals.faint_bg_color);
                 }
                 let from = matches.partition_point(|m| m.end <= start);
                 for m in matches[from..].iter().take_while(|m| m.start <= line_end) {
-                    if let Some(r) = span(m) {
+                    for r in span(m) {
                         painter.rect_filled(r, 2.0, match_color);
                     }
                 }
-                if let Some(r) = span(&sel) {
+                for r in span(&sel) {
                     painter.rect_filled(r, 0.0, visuals.selection.bg_fill);
                 }
-                painter.galley(pos2(text_origin.x, y), galley.clone(), text_color);
+                painter.galley(top, laid.galley.clone(), text_color);
                 if line == head_line {
-                    let x = x_at(doc.sel.head);
-                    cursor_rect = Some(Rect::from_min_size(pos2(x, y), vec2(2.0, row_h)));
+                    let p = pos_at(doc.sel.head);
+                    cursor_rect = Some(Rect::from_min_size(p, vec2(2.0, row_h)));
                 }
             }
 
@@ -184,13 +310,10 @@ pub fn show(
             let cursor_rect = cursor_rect.unwrap_or_else(|| {
                 let start = doc.rope.line_to_char(head_line);
                 let text = line_text(&doc.rope, head_line);
-                let galley = metrics.layout(ui, text, text_color);
-                let x =
-                    text_origin.x + x_in_line(&galley, text, doc.sel.head - start, style.tab_width);
-                Rect::from_min_size(
-                    pos2(x, rect.min.y + head_line as f32 * row_h),
-                    vec2(2.0, row_h),
-                )
+                let laid = metrics.layout(ui, text, text_color);
+                let top = pos2(text_origin.x, line_y(view, head_line));
+                let p = top + laid.pos(text, doc.sel.head - start, style.tab_width);
+                Rect::from_min_size(p, vec2(2.0, row_h))
             });
             if view.reveal_cursor {
                 view.reveal_cursor = false;
@@ -227,10 +350,7 @@ pub fn show(
                 } else {
                     visuals.weak_text_color()
                 };
-                let pos = pos2(
-                    gutter.max.x - char_w * 0.5,
-                    rect.min.y + line as f32 * row_h,
-                );
+                let pos = pos2(gutter.max.x - char_w * 0.5, line_y(view, line));
                 painter.text(pos, Align2::RIGHT_TOP, line + 1, font.clone(), color);
             }
         });
@@ -240,29 +360,68 @@ struct Metrics {
     font: FontId,
     tab_width: usize,
     row_h: f32,
+    /// Columns per row when wrapping.
+    wrap: Option<usize>,
+}
+
+/// A line as drawn: its rows are separated by line breaks in the galley, before the display
+/// columns in `breaks`.
+struct Laid {
+    galley: Arc<Galley>,
+    breaks: Vec<usize>,
+}
+
+impl Laid {
+    /// Where char `col` of `line` is drawn, from the line's top left.
+    fn pos(&self, line: RopeSlice, col: usize, tab_width: usize) -> egui::Vec2 {
+        let d = display_col(line, col, tab_width);
+        let g = d + self.breaks.partition_point(|&b| b <= d);
+        self.galley.pos_from_cursor(CCursor::new(g)).min.to_vec2()
+    }
+
+    /// The char of `line` nearest to `pos` (from the line's top left).
+    fn col_at(&self, line: RopeSlice, pos: egui::Vec2, tab_width: usize) -> usize {
+        let g = self.galley.cursor_from_pos(pos).index.0;
+        // Break `j` is the galley's char `b + j`.
+        let before = (0..)
+            .zip(&self.breaks)
+            .take_while(|(j, b)| *b + j < g)
+            .count();
+        char_col(line, g - before, tab_width)
+    }
 }
 
 impl Metrics {
-    fn layout(&self, ui: &Ui, line: RopeSlice, color: Color32) -> std::sync::Arc<Galley> {
-        ui.painter()
-            .layout_no_wrap(expand_tabs(line, self.tab_width), self.font.clone(), color)
+    /// Where `line` wraps (display columns).
+    fn breaks(&self, line: RopeSlice) -> Vec<usize> {
+        let mut breaks = Vec::new();
+        if let Some(cols) = self.wrap {
+            wrap(displayed(line, self.tab_width), cols, |b| breaks.push(b));
+        }
+        breaks
+    }
+
+    fn layout(&self, ui: &Ui, line: RopeSlice, color: Color32) -> Laid {
+        let breaks = self.breaks(line);
+        let mut text = String::with_capacity(line.len_bytes() + breaks.len());
+        push_rows(&mut text, displayed(line, self.tab_width), 0, &breaks);
+        let galley = ui.painter().layout_no_wrap(text, self.font.clone(), color);
+        Laid { galley, breaks }
     }
 
     /// A line in the colours of its syntax `spans`; text between spans gets `color`.
-    fn layout_spans(
-        &self,
-        ui: &Ui,
-        line: RopeSlice,
-        spans: &[Span],
-        color: Color32,
-    ) -> std::sync::Arc<Galley> {
+    fn layout_spans(&self, ui: &Ui, line: RopeSlice, spans: &[Span], color: Color32) -> Laid {
         let text = line.to_string();
+        let breaks = self.breaks(line);
         let mut job = egui::text::LayoutJob::default();
-        let (mut col, mut piece, mut at) = (0, String::new(), 0);
+        let (mut col, mut expanded, mut piece, mut at) = (0, String::new(), String::new(), 0);
         let mut add =
             |job: &mut egui::text::LayoutJob, range: Range<usize>, span: Option<&Span>| {
+                let from = col;
+                expanded.clear();
+                push_expanded(&mut expanded, text[range].chars(), &mut col, self.tab_width);
                 piece.clear();
-                push_expanded(&mut piece, text[range].chars(), &mut col, self.tab_width);
+                push_rows(&mut piece, expanded.chars(), from, &breaks);
                 let color = span.map_or(color, |s| s.color);
                 let format = egui::TextFormat {
                     font_id: self.font.clone(),
@@ -286,39 +445,46 @@ impl Metrics {
         if at < text.len() {
             add(&mut job, at..text.len(), None);
         }
-        ui.painter().layout_job(job)
+        let galley = ui.painter().layout_job(job);
+        Laid { galley, breaks }
     }
 
-    fn layout_str(&self, ui: &Ui, text: &str, color: Color32) -> std::sync::Arc<Galley> {
+    fn layout_str(&self, ui: &Ui, text: &str, color: Color32) -> Arc<Galley> {
         ui.painter()
             .layout_no_wrap(text.to_owned(), self.font.clone(), color)
     }
 
     /// The char under `pos`, given where the text starts on screen.
-    fn hit(&self, ui: &Ui, rope: &Rope, origin: Pos2, pos: Pos2) -> usize {
-        let line = ((pos.y - origin.y) / self.row_h).floor().max(0.0) as usize;
-        let line = line.min(rope.len_lines() - 1);
-        rope.line_to_char(line) + self.col_at_x(ui, rope, line, pos.x - origin.x)
+    fn hit(&self, ui: &Ui, rope: &Rope, view: &View, origin: Pos2, pos: Pos2) -> usize {
+        let row = ((pos.y - origin.y) / self.row_h).floor().max(0.0) as usize;
+        let (line, row) = view.row_line(row, rope.len_lines());
+        rope.line_to_char(line) + self.col_at(ui, rope, line, row, pos.x - origin.x)
     }
 
-    fn col_at_x(&self, ui: &Ui, rope: &Rope, line: usize, x: f32) -> usize {
+    /// The char at `x` on screen row `row` of `line`.
+    fn col_at(&self, ui: &Ui, rope: &Rope, line: usize, row: usize, x: f32) -> usize {
         let text = line_text(rope, line);
-        let galley = self.layout(ui, text, Color32::WHITE);
-        let at = galley.cursor_from_pos(vec2(x, self.row_h * 0.5));
-        char_col(text, at.index.0, self.tab_width)
+        let laid = self.layout(ui, text, Color32::WHITE);
+        let y = (row as f32 + 0.5) * self.row_h;
+        laid.col_at(text, vec2(x, y), self.tab_width)
     }
 
-    fn x_of(&self, ui: &Ui, rope: &Rope, at: usize) -> f32 {
+    /// Where char `at` is drawn: x, and the screen row within its line.
+    fn pos_of(&self, ui: &Ui, rope: &Rope, at: usize) -> (f32, usize) {
         let line = rope.char_to_line(at);
         let text = line_text(rope, line);
-        let galley = self.layout(ui, text, Color32::WHITE);
-        x_in_line(&galley, text, at - rope.line_to_char(line), self.tab_width)
+        let laid = self.layout(ui, text, Color32::WHITE);
+        let p = laid.pos(text, at - rope.line_to_char(line), self.tab_width);
+        (p.x, (p.y / self.row_h).round() as usize)
     }
 }
 
 /// A line without its line break.
 fn line_text(rope: &Rope, line: usize) -> RopeSlice<'_> {
-    let text = rope.line(line);
+    trim_eol(rope.line(line))
+}
+
+fn trim_eol(text: RopeSlice) -> RopeSlice {
     let len = text.len_chars();
     if len > 0 && text.char(len - 1) == '\n' {
         text.slice(..len - 1)
@@ -327,12 +493,70 @@ fn line_text(rope: &Rope, line: usize) -> RopeSlice<'_> {
     }
 }
 
+/// The chars of `line` as drawn: tabs become spaces up to the next stop.
 // shortcut: whole lines are laid out, so a single huge line (minified files) is slow to draw;
 // lay out only the visible columns if that matters.
+fn displayed(line: RopeSlice<'_>, tab_width: usize) -> impl Iterator<Item = char> + '_ {
+    let mut col = 0;
+    line.chars().flat_map(move |c| {
+        let (c, n) = match c {
+            '\t' => (' ', tab_width - col % tab_width),
+            c => (c, 1),
+        };
+        col += n;
+        std::iter::repeat_n(c, n)
+    })
+}
+
+#[cfg(test)]
 fn expand_tabs(line: RopeSlice, tab_width: usize) -> String {
-    let mut out = String::with_capacity(line.len_bytes());
-    push_expanded(&mut out, line.chars(), &mut 0, tab_width);
-    out
+    displayed(line, tab_width).collect()
+}
+
+/// Wraps displayed chars at `cols` columns: calls `row` with the column each new row starts
+/// at. A row ends after its last space, or mid-word when a word is longer than a row.
+// shortcut: counts every char as one column, so wide chars (CJK, emoji) overflow the row;
+// measure glyph widths if that matters.
+fn wrap(chars: impl Iterator<Item = char>, cols: usize, mut row: impl FnMut(usize)) {
+    let (mut start, mut after_space) = (0, 0);
+    for (i, c) in chars.enumerate() {
+        if i - start == cols {
+            start = if after_space > start { after_space } else { i };
+            row(start);
+        }
+        if c == ' ' {
+            after_space = i + 1;
+        }
+    }
+}
+
+/// How many screen rows `line` (from the rope, with its line break) takes at `cols` columns.
+fn rows_of(line: RopeSlice, cols: usize, tab_width: usize) -> usize {
+    let line = trim_eol(line);
+    // Most lines fit even with every tab at its widest: skip expanding them.
+    let tabs: usize = line
+        .chunks()
+        .map(|c| c.bytes().filter(|&b| b == b'\t').count())
+        .sum();
+    if line.len_chars() + tabs * (tab_width - 1) <= cols {
+        return 1;
+    }
+    let mut rows = 1;
+    wrap(displayed(line, tab_width), cols, |_| rows += 1);
+    rows
+}
+
+/// Appends displayed chars that start at column `from`, with a line break before each of the
+/// `breaks` columns.
+fn push_rows(out: &mut String, chars: impl Iterator<Item = char>, from: usize, breaks: &[usize]) {
+    let mut next = breaks.partition_point(|&b| b < from);
+    for (i, c) in chars.enumerate() {
+        if breaks.get(next) == Some(&(from + i)) {
+            out.push('\n');
+            next += 1;
+        }
+        out.push(c);
+    }
 }
 
 /// Appends `chars` with tabs expanded to spaces; `col` is the column `out` ends at.
@@ -382,13 +606,6 @@ fn char_col(line: RopeSlice, display: usize, tab_width: usize) -> usize {
     line.len_chars()
 }
 
-fn x_in_line(galley: &Galley, line: RopeSlice, col: usize, tab_width: usize) -> f32 {
-    galley
-        .pos_from_cursor(CCursor::new(display_col(line, col, tab_width)))
-        .min
-        .x
-}
-
 fn on_pointer(
     ui: &Ui,
     doc: &mut Doc,
@@ -414,7 +631,7 @@ fn on_pointer(
         response.request_focus();
         ui.memory_mut(|m| m.interrupt_ime());
         view.preedit.clear();
-        let at = metrics.hit(ui, &doc.rope, origin, pos);
+        let at = metrics.hit(ui, &doc.rope, view, origin, pos);
         let (count, last_time, last_at) = view.clicks;
         let count = if time - last_time < 0.4 && last_at == at {
             count % 3 + 1
@@ -451,7 +668,7 @@ fn on_pointer(
         doc.break_undo_group();
         view.preferred_x = None;
     } else if response.dragged() && view.clicks.0 == 1 {
-        doc.sel.head = metrics.hit(ui, &doc.rope, origin, pos);
+        doc.sel.head = metrics.hit(ui, &doc.rope, view, origin, pos);
         if !clip.contains(pos) {
             view.reveal_cursor = true;
             ui.ctx().request_repaint();
@@ -470,7 +687,7 @@ fn on_pointer(
     if let Some((pos, text)) = pasted
         && doc.read_only.is_none()
     {
-        let at = metrics.hit(ui, &doc.rope, origin, pos);
+        let at = metrics.hit(ui, &doc.rope, view, origin, pos);
         doc.replace(at..at, &text.replace("\r\n", "\n"), EditKind::Other);
         response.request_focus();
     }
@@ -693,20 +910,22 @@ fn vertical(
     lines: isize,
     extend: bool,
 ) {
+    // Screen rows: through the rows of a wrapped line too.
     let rope = &doc.rope;
-    let line = rope.char_to_line(doc.sel.head);
-    let last = rope.len_lines() - 1;
-    let target = line.saturating_add_signed(lines).min(last);
-    let at = if target == line && lines < 0 {
+    let n_lines = rope.len_lines();
+    let (x, row_in_line) = metrics.pos_of(ui, rope, doc.sel.head);
+    let row = view.line_row(rope.char_to_line(doc.sel.head)) + row_in_line;
+    let target = row
+        .saturating_add_signed(lines)
+        .min(view.total_rows(n_lines) - 1);
+    let at = if target == row && lines < 0 {
         0
-    } else if target == line {
+    } else if target == row {
         rope.len_chars()
     } else {
-        let x = view
-            .preferred_x
-            .unwrap_or_else(|| metrics.x_of(ui, rope, doc.sel.head));
-        view.preferred_x = Some(x);
-        rope.line_to_char(target) + metrics.col_at_x(ui, rope, target, x)
+        let x = *view.preferred_x.get_or_insert(x);
+        let (line, row) = view.row_line(target, n_lines);
+        rope.line_to_char(line) + metrics.col_at(ui, rope, line, row, x)
     };
     let x = view.preferred_x;
     move_to(doc, view, at, extend);
@@ -909,11 +1128,105 @@ mod tests {
         assert_eq!(word_at(&r, 12), 11..12);
     }
 
+    #[test]
+    fn wrap_breaks_after_spaces_and_inside_long_words() {
+        let breaks = |s: &str, cols| {
+            let mut v = Vec::new();
+            wrap(s.chars(), cols, |b| v.push(b));
+            v
+        };
+        assert_eq!(
+            breaks("hello world foo", 7),
+            [6, 12],
+            "\"hello \" \"world \" \"foo\""
+        );
+        assert_eq!(breaks("abcdefghij", 4), [4, 8], "a word longer than a row");
+        assert_eq!(
+            breaks("ab cdefghij", 4),
+            [3, 7],
+            "then the long word in pieces"
+        );
+        assert_eq!(breaks("abcd", 4), [], "exactly full: one row");
+        assert_eq!(
+            rows_of(rope("\tab\n").line(0), 4, 4),
+            2,
+            "a tab counts its columns"
+        );
+        assert_eq!(
+            rows_of(rope("abcd\n").line(0), 4, 4),
+            1,
+            "the line break doesn't count"
+        );
+        let mut s = String::new();
+        push_rows(&mut s, "cdef".chars(), 2, &[2, 4]);
+        assert_eq!(s, "\ncd\nef", "breaks are columns of the whole line");
+    }
+
+    #[test]
+    fn row_table_follows_edits_like_a_full_recount() {
+        let recount = |d: &Doc| {
+            let mut row = 0;
+            std::iter::once(0)
+                .chain(d.rope.lines().map(|l| {
+                    row += rows_of(l, 10, 4);
+                    row
+                }))
+                .collect::<Vec<_>>()
+        };
+        let check = |d: &mut Doc, view: &mut View, what: &str| {
+            sync(d, view, Some(10), 4);
+            assert_eq!(view.wrap.as_ref().unwrap().starts, recount(d), "{what}");
+        };
+        let mut d = doc(&"a long line of words\nshort\n\tx\n".repeat(4), 0, 0);
+        let v = &mut View::default();
+        check(&mut d, v, "first count");
+        d.replace(0..0, "new words at the top\n", EditKind::Other);
+        check(&mut d, v, "line inserted at the top");
+        d.replace(5..40, "", EditKind::Other);
+        check(&mut d, v, "across lines deleted");
+        let len = d.len_chars();
+        d.replace(len..len, "x\nyyyyyyyyyyyyyyyyyyyyyy", EditKind::Other);
+        check(&mut d, v, "appended at the end");
+        d.edit(
+            vec![
+                (2..3, "\n\n".into()),
+                (20..30, String::new()),
+                (50..51, "q".into()),
+            ],
+            EditKind::Other,
+            Selection::cursor(0),
+        );
+        check(&mut d, v, "several ranges in one step");
+        d.replace(3..3, "\n", EditKind::Other);
+        d.replace(60..70, "", EditKind::Other);
+        check(&mut d, v, "two edits before one count");
+        d.undo();
+        d.undo();
+        check(&mut d, v, "undo");
+        d.redo();
+        check(&mut d, v, "redo");
+
+        let mut d = doc("one two three four", 0, 0);
+        let v = &mut View::default();
+        check(&mut d, v, "a line of two rows");
+        let len = d.len_chars();
+        d.replace(len..len, "\n", EditKind::Other);
+        check(
+            &mut d,
+            v,
+            "a line break at the end: the new empty line is one row",
+        );
+        let len = d.len_chars();
+        d.replace(0..len, "", EditKind::Other);
+        check(&mut d, v, "everything deleted");
+    }
+
     fn style(insert_spaces: bool) -> Style {
         Style {
             font: FontId::monospace(12.0),
             tab_width: 4,
             insert_spaces,
+            wrap: false,
         }
     }
 
@@ -966,6 +1279,7 @@ mod tests {
         doc: Doc,
         view: View,
         time: f64,
+        wrap: bool,
     }
 
     impl Harness {
@@ -975,6 +1289,7 @@ mod tests {
                 doc: Doc::new(None),
                 view: View::default(),
                 time: 0.0,
+                wrap: false,
             };
             h.ctx.memory_mut(|m| m.request_focus(Self::id()));
             h.frame(vec![]);
@@ -995,8 +1310,12 @@ mod tests {
                 ..Default::default()
             };
             let (doc, view) = (&mut self.doc, &mut self.view);
+            let style = Style {
+                wrap: self.wrap,
+                ..style(true)
+            };
             let mut out = self.ctx.run_ui(input, |ui| {
-                show(ui, Self::id(), 1, doc, view, &style(true), &[]);
+                show(ui, Self::id(), 1, doc, view, &style, &[]);
             });
             // No renderer here to take the font atlas.
             out.textures_delta.clear();
@@ -1099,6 +1418,65 @@ mod tests {
             h.frame(vec![press(on_second, false)]);
         }
         assert_eq!(h.doc.selected_text(), "second");
+    }
+
+    #[test]
+    fn wrapped_lines_take_several_rows_for_arrows_clicks_and_edits() {
+        let (none, ctrl) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+        let mut h = Harness::new();
+        h.wrap = true;
+        let long = "word ".repeat(60);
+        h.frame(vec![text(&format!("{long}\nnext"))]);
+        let w = h.view.wrap.as_ref().unwrap();
+        let (cols, starts) = (w.cols, w.starts.clone());
+        let mut breaks = Vec::new();
+        wrap(long.chars(), cols, |b| breaks.push(b));
+        assert!(
+            breaks.len() >= 2,
+            "300 columns wrap at 800 px: {cols} per row"
+        );
+        assert_eq!(starts, [0, breaks.len() + 1, breaks.len() + 2]);
+
+        // Down goes through the rows of the long line, then to the next line.
+        h.frame(vec![key(Key::Home, ctrl), key(Key::ArrowDown, none)]);
+        assert_eq!(h.doc.sel.head, breaks[0]);
+        h.frame(vec![key(Key::ArrowDown, none)]);
+        assert_eq!(h.doc.sel.head, breaks[1]);
+        let to_next = vec![key(Key::ArrowDown, none); breaks.len() - 1];
+        h.frame(to_next);
+        assert_eq!(h.doc.sel.head, long.len() + 1, "start of \"next\"");
+        // Selecting across rows draws (row by row) without trouble.
+        h.frame(vec![key(Key::ArrowUp, egui::Modifiers::SHIFT)]);
+
+        // Clicks land in the row they hit: past the end of the long line's second row, and
+        // on the line below it.
+        let row_h = h.ctx.fonts_mut(|f| f.row_height(&style(true).font));
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
+        let click = |h: &mut Harness, pos: Pos2| {
+            h.time += 1.0;
+            h.frame(vec![Event::PointerMoved(pos)]);
+            h.frame(vec![press(pos, true)]);
+            h.frame(vec![press(pos, false)]);
+        };
+        click(&mut h, pos2(790.0, row_h * 1.5));
+        assert_eq!(
+            h.doc.sel.head, breaks[1],
+            "right of row 2: where row 3 starts"
+        );
+        click(&mut h, pos2(790.0, row_h * (starts[1] as f32 + 0.5)));
+        assert_eq!(h.doc.sel.head, h.doc.len_chars(), "end of \"next\"");
+
+        // A full row typed at the top: the long line gets one more row, and the rows below
+        // move down.
+        h.frame(vec![key(Key::Home, ctrl), text(&"z".repeat(cols))]);
+        let starts = &h.view.wrap.as_ref().unwrap().starts;
+        assert_eq!(starts[1], breaks.len() + 2);
+        assert_eq!(starts.len(), 3);
     }
 
     #[test]

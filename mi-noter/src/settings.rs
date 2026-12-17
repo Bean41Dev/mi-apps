@@ -22,6 +22,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// How many files File > Open Recent lists (0 to `recent::MAX`).
     pub recent_files: usize,
+    /// View > Word Wrap.
+    pub word_wrap: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -32,6 +34,7 @@ struct Values {
     insert_spaces: bool,
     check_updates: bool,
     recent_files: usize,
+    word_wrap: bool,
 }
 
 impl Settings {
@@ -44,6 +47,7 @@ impl Settings {
             insert_spaces: v.insert_spaces,
             check_updates: v.check_updates,
             recent_files: v.recent_files,
+            word_wrap: v.word_wrap,
         }
     }
 
@@ -56,13 +60,14 @@ impl Settings {
     pub fn save(&self) {
         let text = format!(
             "theme={}\nfont_size={}\ntab_width={}\ninsert_spaces={}\ncheck_updates={}\n\
-             recent_files={}\n",
+             recent_files={}\nword_wrap={}\n",
             self.theme.choice().key(),
             self.font_size,
             self.tab_width,
             self.insert_spaces,
             self.check_updates,
-            self.recent_files
+            self.recent_files,
+            self.word_wrap
         );
         config::save_settings(APP, &text);
     }
@@ -77,6 +82,7 @@ fn parse(text: &str) -> Values {
         insert_spaces: true,
         check_updates: true,
         recent_files: 20,
+        word_wrap: false,
     };
     for (key, value) in config::entries(text) {
         match key {
@@ -97,6 +103,7 @@ fn parse(text: &str) -> Values {
             }
             "insert_spaces" => v.insert_spaces = value.parse().unwrap_or(v.insert_spaces),
             "check_updates" => v.check_updates = value.parse().unwrap_or(v.check_updates),
+            "word_wrap" => v.word_wrap = value.parse().unwrap_or(v.word_wrap),
             "recent_files" => {
                 v.recent_files = value
                     .parse()
@@ -117,7 +124,7 @@ mod tests {
     #[test]
     fn settings_file_round_trip_and_bad_values() {
         let saved = "theme=dark\nfont_size=18\ntab_width=8\ninsert_spaces=false\n\
-                     check_updates=false\nrecent_files=0\n";
+                     check_updates=false\nrecent_files=0\nword_wrap=true\n";
         assert_eq!(
             parse(saved),
             Values {
@@ -127,6 +134,7 @@ mod tests {
                 insert_spaces: false,
                 check_updates: false,
                 recent_files: 0,
+                word_wrap: true,
             }
         );
         let defaults = parse("");
@@ -135,7 +143,7 @@ mod tests {
         assert_eq!(
             parse(
                 "font_size=1000\ntab_width=3\ninsert_spaces=maybe\ncheck_updates=1\n\
-                 recent_files=51\ntheme=x\nnew=1\n"
+                 recent_files=51\ntheme=x\nnew=1\nword_wrap=yes\n"
             ),
             defaults,
             "values the app doesn't offer fall back to defaults"

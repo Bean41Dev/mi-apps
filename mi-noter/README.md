@@ -23,7 +23,8 @@ stays responsive while you edit them.
   `$1` groups in replacements, all matches highlighted, replace one or all.
 - **Find in files** (Ctrl+Shift+F): search a folder, optionally only files like `*.rs`;
   results stream in grouped by file, and a click opens the file at the match.
-- **Go to line** (Ctrl+G) and **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0).
+- **Go to line** (Ctrl+G), **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0) and **word wrap**
+  (View menu).
 - **Keeps your files as they were**: LF or CRLF line endings and a UTF-8 byte order mark are
   kept on save, permissions and symlinks too. Files that aren't UTF-8 open read-only rather
   than being changed.

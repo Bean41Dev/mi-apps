@@ -4,6 +4,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Word wrap: View > Word Wrap breaks long lines at the window's width, after the last space
+  that fits. Up and Down move through the wrapped rows. The choice is remembered.
+
 ### Fixed
 
 - Opening a file while mi-noter isn't running (from a terminal or "Open with") brings back

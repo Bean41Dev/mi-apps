@@ -142,6 +142,8 @@ enum Command {
     ClearRecent,
     /// Turn following the end of the file on or off, for this tab.
     Tail,
+    /// Turn View > Word Wrap on or off, for all tabs.
+    WordWrap,
 }
 
 const CMD: Modifiers = Modifiers::COMMAND;
@@ -1007,6 +1009,12 @@ impl App {
                 }
             }
             Command::ClearRecent => self.recent.clear(),
+            Command::WordWrap => {
+                self.settings.word_wrap = !self.settings.word_wrap;
+                self.settings.save();
+                // Keep the cursor in view: the lines above it change height.
+                self.tab_mut().view.reveal();
+            }
             Command::Tail => {
                 let tab = self.tab_mut();
                 tab.tail = !tab.tail;
@@ -1032,6 +1040,7 @@ impl App {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut command = None;
+        let mut wrap = self.settings.word_wrap;
         let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Command| {
             if ui
                 .add(egui::Button::new(label).shortcut_text(keys))
@@ -1081,6 +1090,8 @@ impl App {
                 item(ui, "Zoom In", "Ctrl++", Command::ZoomIn);
                 item(ui, "Zoom Out", "Ctrl+-", Command::ZoomOut);
                 item(ui, "Reset Zoom", "Ctrl+0", Command::ZoomReset);
+                ui.separator();
+                ui.checkbox(&mut wrap, "Word Wrap");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
@@ -1089,6 +1100,9 @@ impl App {
                 self.updates.version_label(ui);
             });
         });
+        if wrap != self.settings.word_wrap {
+            command = Some(Command::WordWrap);
+        }
         command
     }
 
@@ -1547,6 +1561,7 @@ impl eframe::App for App {
             font: egui::FontId::monospace(self.font_size()),
             tab_width: self.settings.tab_width,
             insert_spaces: self.settings.insert_spaces,
+            wrap: self.settings.word_wrap,
         };
         let tab = &mut self.tabs[self.active];
         // Save As may have given it another kind of file.
@@ -1616,6 +1631,7 @@ mod tests {
             insert_spaces: true,
             check_updates: false,
             recent_files: 20,
+            word_wrap: false,
         };
         // Never checks for updates: tests stay off the network.
         let updates = Updates::new("mi-noter", "0.0.0");

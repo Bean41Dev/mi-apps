@@ -103,8 +103,9 @@ pub struct Doc {
     /// The top undo group when the file was last saved (None: nothing to undo).
     saved: Option<u64>,
     next_group: u64,
-    /// The first char that changed since `take_changed_from` was last called.
-    changed_from: Option<usize>,
+    /// Since `take_changed` was last called: the first char that changed, and how many chars
+    /// at the end are unchanged.
+    changed: Option<(usize, usize)>,
     /// The file on disk as last read or saved; a different stamp means another program
     /// changed it.
     pub disk: Option<Stamp>,
@@ -125,7 +126,7 @@ impl Doc {
             redo: Vec::new(),
             saved: None,
             next_group: 1,
-            changed_from: None,
+            changed: None,
             disk: None,
         }
     }
@@ -231,6 +232,7 @@ impl Doc {
                 let removed = self.slice(range.clone());
                 self.rope.remove(range.clone());
                 self.rope.insert(range.start, &inserted);
+                self.changed(range.start, range.start + inserted.chars().count());
                 Edit {
                     at: range.start,
                     removed,
@@ -239,7 +241,6 @@ impl Doc {
             })
             .collect();
         self.sel = after;
-        self.changed(applied.iter().map(|e| e.at));
         self.redo.clear();
 
         if let Some(top) = self.undo.last_mut()
@@ -269,9 +270,9 @@ impl Doc {
         for e in group.edits.iter().rev() {
             self.rope.remove(e.at..e.at + e.inserted.chars().count());
             self.rope.insert(e.at, &e.removed);
+            self.changed(e.at, e.at + e.removed.chars().count());
         }
         self.sel = group.before;
-        self.changed(group.edits.iter().map(|e| e.at));
         self.redo.push(group);
         true
     }
@@ -283,23 +284,29 @@ impl Doc {
         for e in &group.edits {
             self.rope.remove(e.at..e.at + e.removed.chars().count());
             self.rope.insert(e.at, &e.inserted);
+            self.changed(e.at, e.at + e.inserted.chars().count());
         }
         self.sel = group.after;
-        self.changed(group.edits.iter().map(|e| e.at));
         self.undo.push(group);
         true
     }
 
-    /// Edits start at these positions. The text before the first of them is unchanged.
-    fn changed(&mut self, at: impl Iterator<Item = usize>) {
+    /// The text was just changed from `at` to `end` (the end of the new text). What's after
+    /// it stays unchanged however later edits shift it, unless they change it too, which
+    /// leaves less unchanged: so the smallest tail holds for all of them.
+    fn changed(&mut self, at: usize, end: usize) {
         self.version += 1;
-        self.changed_from = at.chain(self.changed_from).min();
+        let tail = self.rope.len_chars() - end;
+        self.changed = Some(match self.changed {
+            Some((from, t)) => (from.min(at), t.min(tail)),
+            None => (at, tail),
+        });
     }
 
-    /// Where the text changed since the last call (the first changed char), for caches that
-    /// stay valid above it.
-    pub fn take_changed_from(&mut self) -> Option<usize> {
-        self.changed_from.take()
+    /// Where the text changed since the last call, for caches of what's around it: the first
+    /// changed char, and how many chars at the end are unchanged.
+    pub fn take_changed(&mut self) -> Option<(usize, usize)> {
+        self.changed.take()
     }
 
     /// Ends the current run of typing, so the next edit is a separate undo step.

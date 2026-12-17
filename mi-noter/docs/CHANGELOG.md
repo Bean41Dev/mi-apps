@@ -7,6 +7,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Changed
 
 - Menus and dialogs have small corners, like the buttons, instead of round ones.
+- Toolbar and settings icons are from the Phosphor icon set, so they all share one style.
+- Release downloads include `THIRD-PARTY.md`, the licences of the bundled components.
 
 ## 0.6.0 (2026-12-17)
 

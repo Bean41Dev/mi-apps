@@ -14,6 +14,10 @@ tag=$app-v$version
 asset=$app-x86_64-linux.tar.gz # install.sh downloads this name
 dist=target/dist/$app
 
+if ! command -v cargo-about >/dev/null; then
+    echo "cargo-about is missing: cargo install cargo-about --locked --features cli" >&2
+    exit 1
+fi
 if [[ -n $(git status --porcelain) ]]; then
     echo "Working tree is not clean; commit first." >&2
     exit 1
@@ -40,7 +44,9 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src \
 rm -rf "$dist"
 mkdir -p "$dist"
 cp "target/docker/release/$app" LICENSE-MIT LICENSE-APACHE "$app/README.md" "$dist/"
-tar -czf "$dist/$asset" -C "$dist" "$app" LICENSE-MIT LICENSE-APACHE README.md
+# The licences of everything bundled into the binary (about.toml, about.hbs).
+cargo about generate --manifest-path "$app/Cargo.toml" about.hbs -o "$dist/THIRD-PARTY.md"
+tar -czf "$dist/$asset" -C "$dist" "$app" LICENSE-MIT LICENSE-APACHE README.md THIRD-PARTY.md
 (cd "$dist" && sha256sum "$asset" >"$asset.sha256")
 echo "Built $dist/$asset (needs glibc $(objdump -T "$dist/$app" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | cut -d_ -f2))"
 

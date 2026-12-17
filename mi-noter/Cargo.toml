@@ -7,6 +7,7 @@ keywords = ["text-editor", "editor", "linux", "egui"]
 categories = ["gui", "text-editors"]
 edition.workspace = true
 license.workspace = true
+publish = false
 repository.workspace = true
 
 [dependencies]

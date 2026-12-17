@@ -19,7 +19,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
-use mi_kit::widgets;
+use mi_kit::widgets::{self, icon};
 
 use doc::{Doc, Selection};
 use files::{Done, Jobs, Pick};
@@ -56,6 +56,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let settings = Settings::load();
             theme::small_corners(&cc.egui_ctx);
+            widgets::add_icons(&cc.egui_ctx);
             // Light/Dark apply now; System waits for the portal below (egui's default meanwhile).
             settings.theme.apply(&cc.egui_ctx);
             theme::follow_system(&cc.egui_ctx, Arc::clone(&settings.theme));
@@ -361,102 +362,6 @@ fn tab_button(
     painter.line_segment([x.left_top(), x.right_bottom()], stroke);
     painter.line_segment([x.right_top(), x.left_bottom()], stroke);
     (tab_response, close)
-}
-
-/// A toolbar button for an icon drawn by hand (the fonts have none that fits): the response,
-/// and the stroke and square to draw the icon with.
-fn drawn_button(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    selected: bool,
-) -> (egui::Response, egui::Stroke, egui::Rect) {
-    let size = egui::vec2(16.0, 16.0) + 2.0 * ui.spacing().button_padding;
-    let button = egui::Button::new("")
-        .min_size(size)
-        // Pressed (on) buttons keep their filled frame, so the state shows at a glance.
-        .frame_when_inactive(selected)
-        .selected(selected);
-    let response = ui.add_enabled(enabled, button);
-    let color = if enabled {
-        ui.style()
-            .interact_selectable(&response, selected)
-            .fg_stroke
-            .color
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    let square = egui::Rect::from_center_size(response.rect.center(), egui::vec2(13.0, 13.0));
-    (response, egui::Stroke::new(1.0, color), square)
-}
-
-/// Tail: an arrow down to a line, the end of the file.
-fn tail_button(ui: &mut egui::Ui, enabled: bool, on: bool) -> egui::Response {
-    use egui::{Shape, pos2};
-    let (response, stroke, r) = drawn_button(ui, enabled, on);
-    let (x, tip) = (r.center().x, r.bottom() - 3.0);
-    let painter = ui.painter();
-    painter.line_segment([pos2(x, r.top()), pos2(x, tip)], stroke);
-    let head = vec![
-        pos2(x - 4.0, tip - 4.0),
-        pos2(x, tip),
-        pos2(x + 4.0, tip - 4.0),
-    ];
-    painter.add(Shape::line(head, stroke));
-    painter.line_segment([r.left_bottom(), r.right_bottom()], stroke);
-    response
-}
-
-/// Word wrap: a line that runs to the edge and turns back under itself, as an arrow.
-fn wrap_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    use egui::{Shape, pos2, vec2};
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let (response, stroke, r) = drawn_button(ui, true, on);
-    let (top, mid, low) = (r.top() + 1.5, r.center().y, r.bottom() - 1.5);
-    let painter = ui.painter();
-    painter.line_segment([pos2(r.left(), top), pos2(r.right(), top)], stroke);
-    let rad = (low - mid) / 2.0;
-    let center = pos2(r.right() - rad, mid + rad);
-    let tip = pos2(r.left() + 4.0, low);
-    let arc = (0..=8).map(|i| {
-        let a = -FRAC_PI_2 + PI * i as f32 / 8.0;
-        center + rad * vec2(a.cos(), a.sin())
-    });
-    let path = std::iter::once(pos2(r.left(), mid))
-        .chain(arc)
-        .chain([tip])
-        .collect();
-    painter.add(Shape::line(path, stroke));
-    let head = vec![tip + vec2(3.0, -3.0), tip, tip + vec2(3.0, 3.0)];
-    painter.add(Shape::line(head, stroke));
-    response
-}
-
-/// A floppy disk drawn as an outline, to match the New and Open glyphs (the font only has a
-/// filled 💾).
-fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
-    use egui::{Rect, Shape, StrokeKind, pos2, vec2};
-    let (response, stroke, r) = drawn_button(ui, enabled, false);
-    let cut = 3.0;
-    let body = vec![
-        r.left_top(),
-        r.right_top() - vec2(cut, 0.0),
-        r.right_top() + vec2(0.0, cut),
-        r.right_bottom(),
-        r.left_bottom(),
-    ];
-    let painter = ui.painter();
-    painter.add(Shape::closed_line(body, stroke));
-    let shutter = Rect::from_min_max(
-        pos2(r.left() + 3.0, r.top()),
-        pos2(r.right() - 4.0, r.top() + 4.0),
-    );
-    painter.rect_stroke(shutter, 0.0, stroke, StrokeKind::Middle);
-    let label = Rect::from_min_max(
-        pos2(r.left() + 2.5, r.center().y + 1.5),
-        pos2(r.right() - 2.5, r.bottom()),
-    );
-    painter.rect_stroke(label, 0.0, stroke, StrokeKind::Middle);
-    response
 }
 
 struct App {
@@ -1138,48 +1043,57 @@ impl App {
         let can_save = doc.is_dirty() && doc.read_only.is_none();
         let mut command = None;
         ui.horizontal(|ui| {
-            let mut icon =
-                |ui: &mut egui::Ui, icon: &str, hint: &str, enabled: bool, c: Command| {
-                    let button = egui::Button::new(egui::RichText::new(icon).size(16.0))
-                        .frame_when_inactive(false);
-                    let response = ui.add_enabled(enabled, button);
-                    if response
-                        .on_hover_text(hint)
-                        .on_disabled_hover_text(hint)
-                        .clicked()
-                    {
-                        command = Some(c);
-                    }
-                };
-            icon(ui, "🗋", "New (Ctrl+N)", true, Command::New);
-            icon(ui, "🗁", "Open… (Ctrl+O)", true, Command::Open);
-            let hint = "Save (Ctrl+S)";
-            if save_button(ui, can_save)
-                .on_hover_text(hint)
-                .on_disabled_hover_text(hint)
-                .clicked()
-            {
-                command = Some(Command::Save);
-            }
+            // `on`: a toggle that's on, which keeps its filled frame so the state shows.
+            let mut button = |ui: &mut egui::Ui, icon, hint, enabled, on, c| {
+                let button = egui::Button::new(egui::RichText::new(icon).size(16.0))
+                    .frame_when_inactive(on)
+                    .selected(on);
+                if ui
+                    .add_enabled(enabled, button)
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(hint)
+                    .clicked()
+                {
+                    command = Some(c);
+                }
+            };
+            button(
+                ui,
+                icon::FILE_PLUS,
+                "New (Ctrl+N)",
+                true,
+                false,
+                Command::New,
+            );
+            let open = "Open… (Ctrl+O)";
+            button(ui, icon::FOLDER_OPEN, open, true, false, Command::Open);
+            let save = "Save (Ctrl+S)";
+            button(ui, icon::FLOPPY_DISK, save, can_save, false, Command::Save);
             ui.separator();
-            if wrap_button(ui, self.settings.word_wrap)
-                .on_hover_text("Word wrap: break long lines at the window's edge")
-                .clicked()
-            {
-                command = Some(Command::WordWrap);
-            }
-            let hint = if doc.path.is_some() {
+            let wrap = "Word wrap: break long lines at the window's edge";
+            let on = self.settings.word_wrap;
+            button(
+                ui,
+                icon::ARROW_U_DOWN_LEFT,
+                wrap,
+                true,
+                on,
+                Command::WordWrap,
+            );
+            let tail = if doc.path.is_some() {
                 "Tail: follow the end of this file as it grows"
             } else {
                 "Tail: for files saved on disk"
             };
-            if tail_button(ui, doc.path.is_some(), tab.tail)
-                .on_hover_text(hint)
-                .on_disabled_hover_text(hint)
-                .clicked()
-            {
-                command = Some(Command::Tail);
-            }
+            let enabled = doc.path.is_some();
+            button(
+                ui,
+                icon::ARROW_LINE_DOWN,
+                tail,
+                enabled,
+                tab.tail,
+                Command::Tail,
+            );
         });
         command
     }

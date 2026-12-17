@@ -12,9 +12,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   (Ctrl+Shift+S), Close (Ctrl+W, middle click or ✕), Ctrl+Tab / Ctrl+PgUp/PgDn to switch.
   - A toolbar under the menus has New, Open and Save as icons (tooltips name them and their
     shortcuts; Save is greyed out when there's nothing to save). Double-clicking the empty
-    space next to the tabs also makes a new file.
-  - After a separator, Word Wrap (a line turning back under itself; pressed while on), the
-    same setting as View > Word Wrap.
+    space next to the tabs also makes a new file. The icons, and the gear, are from
+    [Phosphor](https://phosphoricons.com) (Regular), through `mi_kit::widgets::icon`.
+  - After a separator, Word Wrap (an arrow turning back; pressed while on), the same setting
+    as View > Word Wrap.
   - Then Tail (an arrow down to a line) follows the end of the file as it
     grows, like `tail -f`: on, it jumps to the end, and every reload (see "Files changed by
     other programs") jumps there again. It's per tab: the button shows pressed only on tabs

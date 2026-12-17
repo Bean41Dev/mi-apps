@@ -95,7 +95,7 @@ The release profile strips symbols to keep the download small. The workspace `Ca
   - Per-process PSS is read only while the Processes tab is visible, and spread across refreshes by pid.
   - Detail panes re-read at most once a second, not on every frame.
 - **Refresh interval:** graphs always keep 60 samples, so their time span follows the interval (30 s to 5 min). A new interval takes effect after the current wait.
-- **No new dependencies for small things:** settings are a plain key=value file, dates are formatted with `libc::localtime_r`, and the gear icon is drawn with egui shapes rather than taken from a font.
+- **No new dependencies for small things:** settings are a plain key=value file and dates are formatted with `libc::localtime_r`. The gear icon is from the [Phosphor](https://phosphoricons.com) icon font (through `mi-kit`), which mi-noter's toolbar uses too.
 - **Shared with other apps (`mi-kit`):** theme choice and the portal theme watcher (`theme`), the settings file path, load and save (`config`, saved with `fs::write_atomic`), the gear button and Settings modal frame (`widgets`), the update check and version label (`update`).
 - **egui 0.38:** see the API notes in the workspace [AGENTS.md](../../AGENTS.md).
 - **Interaction:** `selectable_labels` is off globally so whole table rows are clickable.

@@ -12,6 +12,8 @@ menu entry, `~/.local/share/applications/<app>.desktop`, whose name matches the 
 
 - Docker (the daemon running, and your user allowed to use it)
 - [`gh`](https://cli.github.com), logged in with push access to `Bean41Dev/mi-apps`
+- [`cargo-about`](https://github.com/EmbarkStudios/cargo-about):
+  `cargo install cargo-about --locked --features cli`
 
 ## Steps
 
@@ -23,7 +25,7 @@ menu entry, `~/.local/share/applications/<app>.desktop`, whose name matches the 
    - refuses to run with uncommitted changes, when the tag `<app>-v<version>` already exists,
      or when the changelog has no `## <version>` section with notes;
    - builds `cargo build --release --locked -p <app>` in a `rust:1-bookworm` container;
-   - packs the binary, licenses and the app's README into
+   - packs the binary, licenses, the app's README and `THIRD-PARTY.md` into
      `target/dist/<app>/<app>-x86_64-linux.tar.gz` plus a `.sha256` file, and prints the glibc
      version the binary needs;
    - asks before it creates and pushes the tag and publishes the GitHub release with both
@@ -32,6 +34,15 @@ menu entry, `~/.local/share/applications/<app>.desktop`, whose name matches the 
 Answer "n" at the prompt to only build, e.g. to try `target/dist/<app>/<app>` first.
 
 Never publish a pre-release: `install.sh` would pick it up (see below).
+
+## Third-party notices
+
+The binary bundles a few hundred crates, egui's fonts and the Phosphor icon font; their
+licences (all permissive) ask that their notices go along with it. `cargo about` writes
+`THIRD-PARTY.md` for the app from the crates in its build: `about.toml` lists the licences
+it may use, in order of preference, and `about.hbs` is the template, which also holds the
+Phosphor Icons licence (the font's own, not egui-phosphor's). A new dependency under a
+licence not in `about.toml` stops the release with an error: check the licence, then add it.
 
 ## Why Docker
 

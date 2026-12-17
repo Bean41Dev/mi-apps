@@ -1,0 +1,25 @@
+# cargo-about: the licences the third-party notices in release tarballs may use, in order of
+# preference (a crate under "MIT OR Apache-2.0" is listed under MIT). See docs/release.md.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "0BSD",
+    "Unlicense",
+]
+# The release is built for this only; skips crates of other platforms.
+targets = ["x86_64-unknown-linux-gnu"]
+# Not part of the binary.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Our own crates.
+[private]
+ignore = true

@@ -7,6 +7,8 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 ### Changed
 
 - Menus and dialogs have small corners, like the buttons, instead of round ones.
+- The settings gear is from the Phosphor icon set, matching mi-noter's toolbar.
+- Release downloads include `THIRD-PARTY.md`, the licences of the bundled components.
 
 ## 0.2.1 (2026-12-17)
 

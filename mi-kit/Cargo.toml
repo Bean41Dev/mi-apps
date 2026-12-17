@@ -9,5 +9,6 @@ repository.workspace = true
 
 [dependencies]
 eframe.workspace = true
+egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
 rustix = { workspace = true, features = ["process"] }
 zbus.workspace = true

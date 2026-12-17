@@ -20,13 +20,14 @@ menu entry, `~/.local/share/applications/<app>.desktop`, whose name matches the 
    empty `## Unreleased` above it), and commit.
 2. Push `main`.
 3. Run `./release.sh <app>`, e.g. `./release.sh mi-tasker`. It:
-   - refuses to run with uncommitted changes or when the tag `<app>-v<version>` already exists;
+   - refuses to run with uncommitted changes, when the tag `<app>-v<version>` already exists,
+     or when the changelog has no `## <version>` section with notes;
    - builds `cargo build --release --locked -p <app>` in a `rust:1-bookworm` container;
    - packs the binary, licenses and the app's README into
      `target/dist/<app>/<app>-x86_64-linux.tar.gz` plus a `.sha256` file, and prints the glibc
      version the binary needs;
    - asks before it creates and pushes the tag and publishes the GitHub release with both
-     files. The release notes start at the app's previous tag.
+     files. The release notes are that changelog section.
 
 Answer "n" at the prompt to only build, e.g. to try `target/dist/<app>/<app>` first.
 

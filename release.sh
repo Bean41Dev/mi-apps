@@ -22,8 +22,14 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     echo "Tag $tag already exists; bump the version in $app/Cargo.toml." >&2
     exit 1
 fi
-# Release notes start at this app's previous release, not at another app's.
-previous=$(git tag --list "$app-v*" --sort=-v:refname | head -1)
+# The release notes: the `## <version> (<date>)` section of the app's changelog, without the
+# blank lines around it.
+notes=$(awk -v head="## $version " 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' \
+    "$app/docs/CHANGELOG.md" | sed '/./,$!d')
+if [[ -z $notes ]]; then
+    echo "$app/docs/CHANGELOG.md has no '## $version (<date>)' section with notes; see docs/release.md." >&2
+    exit 1
+fi
 
 # Debian 12 has glibc 2.36: a binary built against the host's newer glibc won't start on
 # older distros.
@@ -43,4 +49,4 @@ read -rp "Tag $tag, push it and publish the release? [y/N] " answer
 git tag -a "$tag" -m "$app $version"
 git push origin "$tag"
 gh release create "$tag" "$dist/$asset" "$dist/$asset.sha256" --title "$app $version" \
-    --generate-notes ${previous:+--notes-start-tag "$previous"}
+    --notes "$notes"

@@ -16,6 +16,7 @@ checks and known limitations.
   - `config`: `~/.config/<app>/settings` path, load, save, and `key=value` parsing.
   - `fs`: `write_atomic`, a crash-safe file save that keeps symlinks, hard links and modes.
   - `widgets`: the gear button and the Settings modal frame.
+  - `update`: background check for a newer release; the clickable version label.
 - Releases are per app: tags `<app>-v<version>`, built and published with
   `./release.sh <app>`. See [docs/release.md](docs/release.md).
 
@@ -36,7 +37,12 @@ checks and known limitations.
   on the screen you need, let the app capture its own window (`ViewportCommand::Screenshot`,
   see mi-tasker's docs), then restore the source. Desktop screenshot tools capture whatever
   window is in front, which may be the user's.
-- Tests must never write the user's real config files.
+- Tests must never write the user's real config files, or reach the network.
+
+## Git and GitHub
+
+Commit locally as you go, but ask the user before every `git push`, tag push, or change on
+GitHub (releases, release notes, settings).
 
 ## After every change
 

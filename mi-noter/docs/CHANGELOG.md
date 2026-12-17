@@ -4,6 +4,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- An ↑ before the version (top right) when a newer release is out; clicking the version
+  opens the release notes.
+
 ## 0.1.0 (2026-12-17)
 
 First release.

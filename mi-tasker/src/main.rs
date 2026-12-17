@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 use mi_kit::theme::{self, ThemeChoice};
+use mi_kit::update::Updates;
 use mi_kit::widgets;
 
 use settings::{REFRESH_CHOICES, Settings};
@@ -46,7 +47,9 @@ fn main() -> eframe::Result {
             // only be clicked between the words. Opt in per label where copying is useful.
             cc.egui_ctx
                 .all_styles_mut(|style| style.interaction.selectable_labels = false);
-            Ok(Box::new(App::new(&cc.egui_ctx, settings)))
+            let updates = Updates::new("mi-tasker", env!("CARGO_PKG_VERSION"));
+            updates.check_in_background(&cc.egui_ctx);
+            Ok(Box::new(App::new(&cc.egui_ctx, settings, updates)))
         }),
     )
 }
@@ -116,10 +119,11 @@ struct App {
     processes_visible: Arc<AtomicBool>,
     settings: Arc<Settings>,
     settings_open: bool,
+    updates: Updates,
 }
 
 impl App {
-    fn new(ctx: &egui::Context, settings: Arc<Settings>) -> Self {
+    fn new(ctx: &egui::Context, settings: Arc<Settings>, updates: Updates) -> Self {
         let processes_visible = Arc::new(AtomicBool::new(false));
         let stats = sampler::spawn(
             ctx.clone(),
@@ -136,6 +140,7 @@ impl App {
             processes_visible,
             settings,
             settings_open: false,
+            updates,
         }
     }
 }
@@ -154,11 +159,7 @@ impl eframe::App for App {
                     if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
                         self.settings_open = true;
                     }
-                    ui.label(
-                        egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                            .small()
-                            .weak(),
-                    );
+                    self.updates.version_label(ui);
                 });
             });
             ui.add_space(2.0);

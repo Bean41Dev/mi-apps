@@ -10,7 +10,9 @@ driver) and an NVMe disk with LUKS.
 ## Features
 
 The window has five tabs. The gear icon (top right) opens Settings; the version (from
-`Cargo.toml`) is shown faintly next to it.
+`Cargo.toml`) is shown faintly next to it. mi-tasker checks GitHub for a newer release at
+start and then daily (through `curl`); when there is one the version turns into a link with
+↑ in front. Clicking the version opens the release notes.
 
 - **Usage**: a sidebar of devices and a detail page for the selected one. Graphs keep 60 samples.
   - **CPU**: overall utilization, or one graph per logical processor.
@@ -91,7 +93,7 @@ The release profile strips symbols to keep the download small. The workspace `Ca
   - Detail panes re-read at most once a second, not on every frame.
 - **Refresh interval:** graphs always keep 60 samples, so their time span follows the interval (30 s to 5 min). A new interval takes effect after the current wait.
 - **No new dependencies for small things:** settings are a plain key=value file, dates are formatted with `libc::localtime_r`, and the gear icon is drawn with egui shapes rather than taken from a font.
-- **Shared with other apps (`mi-kit`):** theme choice and the portal theme watcher (`theme`), the settings file path, load and save (`config`, saved with `fs::write_atomic`), the gear button and Settings modal frame (`widgets`).
+- **Shared with other apps (`mi-kit`):** theme choice and the portal theme watcher (`theme`), the settings file path, load and save (`config`, saved with `fs::write_atomic`), the gear button and Settings modal frame (`widgets`), the update check and version label (`update`).
 - **egui 0.38:** see the API notes in the workspace [AGENTS.md](../../AGENTS.md).
 - **Interaction:** `selectable_labels` is off globally so whole table rows are clickable.
 

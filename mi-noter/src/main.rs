@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use mi_kit::theme::{self, ThemeChoice};
+use mi_kit::update::Updates;
 use mi_kit::widgets;
 
 use doc::{Doc, Selection};
@@ -41,7 +42,14 @@ fn main() -> eframe::Result {
             theme::follow_system(&cc.egui_ctx, Arc::clone(&settings.theme));
             // Ctrl+plus/minus zoom the text, not the whole window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), settings, paths)))
+            let updates = Updates::new("mi-noter", env!("CARGO_PKG_VERSION"));
+            updates.check_in_background(&cc.egui_ctx);
+            Ok(Box::new(App::new(
+                cc.egui_ctx.clone(),
+                settings,
+                updates,
+                paths,
+            )))
         }),
     )
 }
@@ -134,6 +142,7 @@ struct App {
     jobs: Jobs,
     settings: Settings,
     settings_open: bool,
+    updates: Updates,
     /// Ctrl+wheel and Ctrl+plus/minus; reset by Ctrl+0, not saved.
     zoom: f32,
     find: FindBar,
@@ -160,7 +169,7 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: egui::Context, settings: Settings, paths: Vec<PathBuf>) -> Self {
+    fn new(ctx: egui::Context, settings: Settings, updates: Updates, paths: Vec<PathBuf>) -> Self {
         let mut app = Self {
             tabs: Vec::new(),
             active: 0,
@@ -169,6 +178,7 @@ impl App {
             jobs: Jobs::new(ctx),
             settings,
             settings_open: false,
+            updates,
             zoom: 1.0,
             find: FindBar::default(),
             pending_step: None,
@@ -514,11 +524,7 @@ impl App {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
                     self.settings_open = true;
                 }
-                ui.label(
-                    egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                        .small()
-                        .weak(),
-                );
+                self.updates.version_label(ui);
             });
         });
         command
@@ -902,7 +908,9 @@ mod tests {
             tab_width: 4,
             insert_spaces: true,
         };
-        (ctx.clone(), App::new(ctx, settings, Vec::new()))
+        // Never checks for updates: tests stay off the network.
+        let updates = Updates::new("mi-noter", "0.0.0");
+        (ctx.clone(), App::new(ctx, settings, updates, Vec::new()))
     }
 
     fn quit(app: &mut App, ctx: &egui::Context) {

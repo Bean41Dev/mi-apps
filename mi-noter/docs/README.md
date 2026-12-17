@@ -41,6 +41,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, and a spinner while files are being read.
 - **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
   empty tab that's created on save.
+- **Updates**: at start and then daily, mi-noter asks GitHub (through `curl`) for a newer
+  release. If there is one, the version next to the gear turns into a link with ↑ in front;
+  clicking the version opens the release notes.
 - **Settings** (gear icon): theme (System/Light/Dark, System follows the desktop live through
   the XDG portal), font size 8–32, tab width 2/4/8, indent with spaces or tabs. Saved to
   `$XDG_CONFIG_HOME/mi-noter/settings` as `theme`, `font_size`, `tab_width` and
@@ -73,7 +76,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `settings.rs` | `Settings`: load, parse, save |
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
-`write_atomic`, the gear button and settings modal.
+`write_atomic`, the gear button and settings modal, the update check and version label.
 
 ## Design notes
 

@@ -4,6 +4,11 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- An ↑ before the version (top right) when a newer release is out; clicking the version
+  opens the release notes.
+
 ### Fixed
 
 - An empty or relative `XDG_CONFIG_HOME` no longer makes mi-tasker save its settings in the

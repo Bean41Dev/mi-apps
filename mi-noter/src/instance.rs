@@ -1,0 +1,144 @@
+//! One window for all launches: the first mi-noter listens on a Unix socket in
+//! `$XDG_RUNTIME_DIR`; a later `mi-noter file…` (or "Open with") hands its files to it there and
+//! exits. Message: the absolute paths, each followed by a NUL; the answer: one byte once the
+//! running mi-noter took them.
+
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use eframe::egui;
+
+use crate::files::Done;
+
+/// Per display, so mi-noter on another display (e.g. over SSH) gets a window of its own.
+/// None without `$XDG_RUNTIME_DIR`: then every launch is its own window.
+pub fn socket_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let display = std::env::var("WAYLAND_DISPLAY")
+        .or_else(|_| std::env::var("DISPLAY"))
+        .unwrap_or_default()
+        .replace('/', "_");
+    Some(PathBuf::from(dir).join(format!("mi-noter-{display}.sock")))
+}
+
+/// Gives `paths` to the running mi-noter; true when it took them (none: it comes to the front).
+pub fn hand_over(socket: &Path, paths: &[PathBuf]) -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket) else {
+        return false;
+    };
+    let mut message = Vec::new();
+    for path in paths {
+        message.extend_from_slice(path.as_os_str().as_bytes());
+        message.push(0);
+    }
+    let mut taken = [0];
+    // A mi-noter that doesn't answer (hung, quitting): open a window of our own instead.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .is_ok()
+        && stream.write_all(&message).is_ok()
+        && stream.shutdown(Shutdown::Write).is_ok()
+        && stream.read_exact(&mut taken).is_ok()
+}
+
+/// Takes the socket, or None when another mi-noter is listening there.
+pub fn bind(socket: &Path) -> Option<UnixListener> {
+    match UnixListener::bind(socket) {
+        Ok(listener) => Some(listener),
+        // Left behind by a mi-noter that crashed, unless one is listening after all.
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            if UnixStream::connect(socket).is_ok() {
+                return None;
+            }
+            std::fs::remove_file(socket).ok()?;
+            UnixListener::bind(socket).ok()
+        }
+        Err(_) => None,
+    }
+}
+
+/// Listening as the running mi-noter.
+pub struct Server {
+    socket: PathBuf,
+}
+
+impl Server {
+    /// Hands the next launch the socket: before restarting after an update, the new version
+    /// must not give its files to this one, which is quitting.
+    pub fn stop(&self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Files from later launches come as `Done::Open`, and the window comes to the front.
+pub fn serve(
+    listener: UnixListener,
+    socket: PathBuf,
+    out: Sender<Done>,
+    ctx: egui::Context,
+) -> Server {
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut message = Vec::new();
+            // A launch that connects and then says nothing mustn't hold up the next one.
+            if stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .and_then(|()| stream.read_to_end(&mut message))
+                .is_err()
+            {
+                continue;
+            }
+            let paths = message
+                .split(|&b| b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| PathBuf::from(OsStr::from_bytes(p)))
+                .collect();
+            if out.send(Done::Open(paths)).is_err() {
+                return;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+            let _ = stream.write_all(b"1");
+        }
+    });
+    Server { socket }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_later_launch_hands_its_files_to_the_running_one() {
+        let socket = std::env::temp_dir().join(format!("mi-noter-{}.sock", std::process::id()));
+        // A socket file left behind by a crashed mi-noter: nobody takes the files...
+        drop(UnixListener::bind(&socket).unwrap());
+        assert!(!hand_over(&socket, &[PathBuf::from("/a")]));
+
+        // ...and the next mi-noter takes over the socket.
+        let listener = bind(&socket).expect("a stale socket is replaced");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = serve(listener, socket.clone(), tx, egui::Context::default());
+
+        let paths = [
+            PathBuf::from("/a b.txt"),
+            PathBuf::from(OsStr::from_bytes(b"/caf\xE9")),
+        ];
+        assert!(hand_over(&socket, &paths));
+        let Ok(Done::Open(got)) = rx.recv() else {
+            panic!("no files")
+        };
+        assert_eq!(got, paths, "names that aren't UTF-8 too");
+        assert!(hand_over(&socket, &[]), "no files: just to the front");
+
+        server.stop();
+        assert!(!hand_over(&socket, &[PathBuf::from("/a")]), "stopped");
+    }
+}

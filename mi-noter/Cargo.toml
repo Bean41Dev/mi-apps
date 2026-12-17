@@ -24,4 +24,4 @@ ropey = { version = "1.6", default-features = false, features = ["simd"] }
 # the tree already through winit.
 wayland-client = "0.31"
 raw-window-handle = "0.6"
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "process"] }

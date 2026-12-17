@@ -7,6 +7,12 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Added
 
 - Drop files anywhere on the window to open them.
+- Opening a file while mi-noter runs (from a terminal or "Open with") adds a tab to that
+  window instead of opening another one.
+
+### Changed
+
+- Started from a terminal, mi-noter no longer keeps the terminal busy.
 
 ## 0.4.0 (2026-12-17)
 

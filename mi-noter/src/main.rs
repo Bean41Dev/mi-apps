@@ -4,6 +4,7 @@ mod editor;
 mod files;
 mod find;
 mod highlight;
+mod instance;
 mod portal;
 mod recent;
 mod search;
@@ -30,6 +31,16 @@ fn main() -> eframe::Result {
         .skip(1)
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
+    let socket = instance::socket_path();
+    if let Some(socket) = &socket
+        && instance::hand_over(socket, &paths)
+    {
+        return Ok(());
+    }
+    if run_in_background() {
+        return Ok(());
+    }
+    let listener = socket.and_then(|s| instance::bind(&s).map(|l| (l, s)));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("mi-noter")
@@ -63,9 +74,41 @@ fn main() -> eframe::Result {
                 paths,
             );
             app.drops = dnd::listen(cc, app.jobs.sender());
+            app.instance = listener.map(|(listener, socket)| {
+                instance::serve(listener, socket, app.jobs.sender(), cc.egui_ctx.clone())
+            });
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Started from a terminal: starts again in the background, detached from the terminal, so
+/// the terminal is free at once. True when that worked and this process should end. Debug
+/// builds stay in the foreground, with their output in the terminal.
+fn run_in_background() -> bool {
+    use std::io::IsTerminal;
+    use std::os::unix::process::CommandExt;
+    if cfg!(debug_assertions) || !std::io::stdin().is_terminal() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(std::env::args_os().skip(1))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Safety: setsid is async-signal-safe. A session of its own: closing the terminal
+    // doesn't take mi-noter with it.
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+    command.spawn().is_ok()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -438,6 +481,8 @@ struct App {
     quit_session: Option<session::Session>,
     /// Listening for files dropped on the window (Wayland only).
     drops: Option<dnd::Drops>,
+    /// Taking the files of later launches.
+    instance: Option<instance::Server>,
     window_title: String,
 }
 
@@ -481,6 +526,7 @@ impl App {
             restore_active: None,
             quit_session: None,
             drops: None,
+            instance: None,
             window_title: String::new(),
         };
         app.add_tab(Doc::new(None), 0);
@@ -758,7 +804,7 @@ impl App {
         for done in done {
             match done {
                 Done::OnDisk { path, stamp } => self.on_disk(&path, stamp),
-                Done::Dropped(paths) => paths.into_iter().for_each(|p| self.open_path(p)),
+                Done::Open(paths) => paths.into_iter().for_each(|p| self.open_path(p)),
                 Done::Reloaded { tab, result } => {
                     let Some(i) = self.index(tab) else { continue };
                     let tab = &mut self.tabs[i];
@@ -1354,6 +1400,10 @@ impl eframe::App for App {
         if let Some(drops) = &mut self.drops {
             drops.stop();
         }
+        // Before a restart after an update: that one becomes the running mi-noter.
+        if let Some(instance) = &self.instance {
+            instance.stop();
+        }
         let session = self.quit_session.take().unwrap_or_else(|| self.session());
         session::save(&session);
         self.updates.restart_on_exit(&self.reopen);
@@ -1371,7 +1421,7 @@ impl eframe::App for App {
             self.closing = self.tabs.iter().map(|t| t.id).collect();
         }
         self.finished_jobs();
-        // Files dropped on the window, on X11 (on Wayland they come as `Done::Dropped`).
+        // Files dropped on the window, on X11 (on Wayland they come as `Done::Open`).
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files

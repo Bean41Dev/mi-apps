@@ -46,7 +46,7 @@ impl Drops {
     }
 }
 
-/// Starts listening when the window is on Wayland; dropped files come as `Done::Dropped`.
+/// Starts listening when the window is on Wayland; dropped files come as `Done::Open`.
 pub fn listen(cc: &eframe::CreationContext, out: Sender<Done>) -> Option<Drops> {
     let RawDisplayHandle::Wayland(handle) = cc.display_handle().ok()?.as_raw() else {
         return None;
@@ -115,7 +115,7 @@ impl State {
             match self.read(&offer) {
                 Ok(text) => {
                     let paths = uri_list_paths(&text);
-                    if !paths.is_empty() && self.out.send(Done::Dropped(paths)).is_ok() {
+                    if !paths.is_empty() && self.out.send(Done::Open(paths)).is_ok() {
                         self.ctx.request_repaint();
                     }
                 }

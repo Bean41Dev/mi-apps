@@ -9,6 +9,8 @@ stays responsive while you edit them.
   before anything is lost. A toolbar for New, Open and Save; double-click next to the tabs
   for a new file. Drop files anywhere on the window to open them. The files you had open
   come back the next time you start mi-noter.
+- **One window**: `mi-noter file.txt` (or "Open with") opens the file as a new tab in the
+  running mi-noter, and leaves your terminal free right away.
 - **Files changed by other programs** reload by themselves; if you have unsaved changes,
   mi-noter asks first. The Tail button on the toolbar follows the end of a growing file,
   like a log.

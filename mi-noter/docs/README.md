@@ -77,10 +77,18 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   (normally `~/.local/state`, where XDG puts history), one path per line, written in the
   background.
 - **Command line**: `mi-noter file…` opens each file; a name that doesn't exist yet opens an
-  empty tab that's created on save.
+  empty tab that's created on save. Started from a terminal, mi-noter starts again in the
+  background (its own session, no terminal output) and the terminal is free at once; debug
+  builds stay in the foreground so their output shows.
+- **One window**: the first mi-noter listens on `$XDG_RUNTIME_DIR/mi-noter-<display>.sock`
+  (`instance.rs`). A later launch ("Open with", the command line) hands its files over there,
+  absolute paths each ending in NUL, and exits once the running one answers; that one opens
+  them as tabs and asks to come to the front (a launch without files only does that). No
+  answer within 3 s: the launch opens a window of its own. A socket left behind by a crash is
+  replaced. On quit the socket is removed first, so the restart after an update doesn't hand
+  its files to the quitting window.
 - **Last session**: the files open when mi-noter quits (tab order and the active tab) open
-  again at the next start without files. Started with files ("Open with", the command line),
-  it opens only those, so each such window isn't filled with the whole session. Files are
+  again at the next start without files. Started with files, it opens only those. Files are
   restored one after another to keep their order; one that's gone since is skipped
   quietly; restored files don't reshuffle Open Recent. Untitled tabs and unsaved changes
   aren't kept (yet). Saved on exit to `$XDG_STATE_HOME/mi-noter/session`, one path per line,
@@ -134,6 +142,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
+| `instance.rs` | One window: the socket, handing files to the running mi-noter, and taking them there |
 | `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (BOM, CRLF, UTF-8 check) |
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
@@ -226,8 +235,8 @@ Syntax highlighting:
 Also:
 - A file with mixed line endings is saved with the majority ending everywhere (the status bar
   says so).
-- Each launch is its own window; opening a file from the file manager doesn't add a tab to a
-  running mi-noter. With several windows open, the last one to quit decides the session.
+- Coming to the front is up to the desktop: on Wayland it may only highlight mi-noter in the
+  task bar instead.
 - Not yet (see [TODO.md](TODO.md)): word wrap, other encodings.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
   it doesn't read `.gitignore` (it only skips hidden folders).

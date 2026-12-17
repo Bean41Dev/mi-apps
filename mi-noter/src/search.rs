@@ -431,7 +431,7 @@ impl FindInFiles {
                 (&mut self.query.regex, ".*", "Regular expression"),
             ] {
                 if ui
-                    .selectable_label(*on, label)
+                    .add(crate::toggle_button(ui, *on, label))
                     .on_hover_text(hint)
                     .clicked()
                 {

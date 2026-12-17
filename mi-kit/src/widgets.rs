@@ -14,7 +14,7 @@ pub fn add_icons(ctx: &egui::Context) {
 }
 
 pub fn gear_button(ui: &mut egui::Ui) -> egui::Response {
-    let gear = egui::RichText::new(icon::GEAR).size(18.0);
+    let gear = egui::RichText::new(icon::GEAR_SIX).size(18.0);
     ui.add(egui::Button::new(gear).frame_when_inactive(false))
 }
 

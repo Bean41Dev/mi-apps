@@ -364,6 +364,19 @@ fn tab_button(
     (tab_response, close)
 }
 
+/// A button that stays pressed while `on` (Word Wrap, Tail, Match case…): filled in the hover
+/// colour, quieter than egui's selection blue, which marks the chosen one of several.
+fn toggle_button<'a>(ui: &egui::Ui, on: bool, atoms: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    let button = egui::Button::new(atoms)
+        .frame_when_inactive(on)
+        .selected(on);
+    if on {
+        button.fill(ui.visuals().widgets.hovered.weak_bg_fill)
+    } else {
+        button
+    }
+}
+
 struct App {
     tabs: Vec<Tab>,
     active: usize,
@@ -1043,11 +1056,13 @@ impl App {
         let can_save = doc.is_dirty() && doc.read_only.is_none();
         let mut command = None;
         ui.horizontal(|ui| {
-            // `on`: a toggle that's on, which keeps its filled frame so the state shows.
-            let mut button = |ui: &mut egui::Ui, icon, hint, enabled, on, c| {
-                let button = egui::Button::new(egui::RichText::new(icon).size(16.0))
-                    .frame_when_inactive(on)
-                    .selected(on);
+            // `toggle`: Some(on) for buttons that stay pressed while on.
+            let mut button = |ui: &mut egui::Ui, icon, hint, enabled, toggle: Option<bool>, c| {
+                let icon = egui::RichText::new(icon).size(16.0);
+                let button = match toggle {
+                    Some(on) => toggle_button(ui, on, icon),
+                    None => egui::Button::new(icon).frame_when_inactive(false),
+                };
                 if ui
                     .add_enabled(enabled, button)
                     .on_hover_text(hint)
@@ -1057,21 +1072,15 @@ impl App {
                     command = Some(c);
                 }
             };
-            button(
-                ui,
-                icon::FILE_PLUS,
-                "New (Ctrl+N)",
-                true,
-                false,
-                Command::New,
-            );
+            let new = "New (Ctrl+N)";
+            button(ui, icon::FILE_PLUS, new, true, None, Command::New);
             let open = "Open… (Ctrl+O)";
-            button(ui, icon::FOLDER_OPEN, open, true, false, Command::Open);
+            button(ui, icon::FOLDER_OPEN, open, true, None, Command::Open);
             let save = "Save (Ctrl+S)";
-            button(ui, icon::FLOPPY_DISK, save, can_save, false, Command::Save);
+            button(ui, icon::FLOPPY_DISK, save, can_save, None, Command::Save);
             ui.separator();
             let wrap = "Word wrap: break long lines at the window's edge";
-            let on = self.settings.word_wrap;
+            let on = Some(self.settings.word_wrap);
             button(
                 ui,
                 icon::ARROW_U_DOWN_LEFT,
@@ -1085,15 +1094,8 @@ impl App {
             } else {
                 "Tail: for files saved on disk"
             };
-            let enabled = doc.path.is_some();
-            button(
-                ui,
-                icon::ARROW_LINE_DOWN,
-                tail,
-                enabled,
-                tab.tail,
-                Command::Tail,
-            );
+            let (enabled, on) = (doc.path.is_some(), Some(tab.tail));
+            button(ui, icon::ARROW_LINE_DOWN, tail, enabled, on, Command::Tail);
         });
         command
     }

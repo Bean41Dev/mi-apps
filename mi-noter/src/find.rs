@@ -368,7 +368,7 @@ pub fn step(matches: &[Range<usize>], sel: Selection, forward: bool) -> Option<R
 
 fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str, hint: &str) {
     if ui
-        .selectable_label(*on, label)
+        .add(crate::toggle_button(ui, *on, label))
         .on_hover_text(hint)
         .clicked()
     {

@@ -8,6 +8,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 - Menus and dialogs have small corners, like the buttons, instead of round ones.
 - Toolbar and settings icons are from the Phosphor icon set, so they all share one style.
+- Buttons that stay on (Word Wrap, Tail, and Match case, Whole word and Regular expression in
+  the find bars) show "on" in the hover grey instead of bright blue.
 - Release downloads include `THIRD-PARTY.md`, the licences of the bundled components.
 
 ## 0.6.0 (2026-12-17)

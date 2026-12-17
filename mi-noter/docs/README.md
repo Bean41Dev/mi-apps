@@ -14,8 +14,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     shortcuts; Save is greyed out when there's nothing to save). Double-clicking the empty
     space next to the tabs also makes a new file. The icons, and the gear, are from
     [Phosphor](https://phosphoricons.com) (Regular), through `mi_kit::widgets::icon`.
-  - After a separator, Word Wrap (an arrow turning back; pressed while on), the same setting
-    as View > Word Wrap.
+  - After a separator, Word Wrap (an arrow turning back), the same setting as View > Word
+    Wrap. Toggles like it (and Aa, W, .* in the find bars) are filled in the hover grey while
+    on; the selection blue is kept for choosing one of several (tabs, settings).
   - Then Tail (an arrow down to a line) follows the end of the file as it
     grows, like `tail -f`: on, it jumps to the end, and every reload (see "Files changed by
     other programs") jumps there again. It's per tab: the button shows pressed only on tabs

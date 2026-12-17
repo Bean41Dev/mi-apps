@@ -15,10 +15,10 @@ if [ "$(uname -sm)" != "Linux x86_64" ]; then
     exit 1
 fi
 
-# The repo holds several apps, so releases/latest may be another app's: take the newest
-# $app-v* tag instead (the API lists newest first and hides drafts).
+# The repo holds several apps, so releases/latest may be another app's: take the highest
+# $app-v* tag instead. The API sorts by tag name (v0.9.0 before v0.10.0), so sort versions.
 tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=100" |
-    grep -o "\"tag_name\": *\"$app-v[^\"]*\"" | head -1 | cut -d'"' -f4)
+    grep -o "\"tag_name\": *\"$app-v[^\"]*\"" | cut -d'"' -f4 | sort -V | tail -1)
 if [ -z "$tag" ]; then
     echo "$app: no release found on github.com/$repo" >&2
     exit 1

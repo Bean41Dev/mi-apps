@@ -47,9 +47,12 @@ normal `target/` builds.
 ## Contract with install.sh and the in-app updater
 
 GitHub's `releases/latest` is per repository, so it may point to another app. `install.sh`
-instead lists `https://api.github.com/repos/Bean41Dev/mi-apps/releases` (newest first, the
-first 100, drafts hidden, pre-releases not) and takes the first tag named `<app>-v*`. It then
-downloads `<app>-x86_64-linux.tar.gz` and its `.sha256` from that release, so every release
+instead lists `https://api.github.com/repos/Bean41Dev/mi-apps/releases` (the first 100,
+drafts hidden, pre-releases not) and takes the highest version among the tags named
+`<app>-v*`. The API sorts by tag name, not by date or version (`v0.9.0` comes before
+`v0.10.0`), so `install.sh` and the in-app updater compare the versions themselves.
+Unauthenticated, the list can lag about a minute behind a new release. It then downloads
+`<app>-x86_64-linux.tar.gz` and its `.sha256` from that release, so every release
 must attach both under exactly those names, and the tarball must hold the binary as `<app>`
 at its top level. The apps' own updater (`mi_kit::update`) finds and downloads releases the
 same way.

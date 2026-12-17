@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.2.0 (2026-12-17)
+
 ### Added
 
 - Updates from inside the app: an ↑ before the version (top right) when a newer release is

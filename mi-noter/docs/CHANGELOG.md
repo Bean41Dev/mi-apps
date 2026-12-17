@@ -15,6 +15,7 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Changed
 
 - Text fields, buttons and tabs have small corners again instead of pill shapes.
+- Each tab is a box with its close ✕ inside, so it's clear which tab a ✕ closes.
 
 ### Fixed
 

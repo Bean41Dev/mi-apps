@@ -157,6 +157,70 @@ fn tab_bar_id() -> egui::Id {
     egui::Id::unique("tab_bar")
 }
 
+/// The close ✕ of the tab with this id.
+fn tab_close_id(tab: u64) -> egui::Id {
+    egui::Id::unique(("tab_close", tab))
+}
+
+/// A tab: its title and its close ✕ in one box, so the ✕ clearly belongs to it. Returns the
+/// tab and the ✕.
+fn tab_button(
+    ui: &mut egui::Ui,
+    tab: u64,
+    title: &str,
+    selected: bool,
+) -> (egui::Response, egui::Response) {
+    use egui::{Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+    let pad = ui.spacing().button_padding;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font, egui::Color32::PLACEHOLDER);
+    let x_size = galley.size().y;
+    let size = vec2(
+        pad.x + galley.size().x + pad.x + x_size + pad.x * 0.5,
+        ui.spacing()
+            .interact_size
+            .y
+            .max(galley.size().y + 2.0 * pad.y),
+    );
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let tab_response = ui.interact(rect, egui::Id::unique(("tab", tab)), Sense::click());
+    // Registered after the tab, so it's on top and takes the clicks on the ✕.
+    let x_rect = Rect::from_center_size(
+        pos2(rect.right() - pad.x * 0.5 - x_size / 2.0, rect.center().y),
+        vec2(x_size, x_size),
+    );
+    let close = ui.interact(x_rect, tab_close_id(tab), Sense::click());
+
+    let visuals = if close.hovered() {
+        ui.style().interact_selectable(&close, selected)
+    } else {
+        ui.style().interact_selectable(&tab_response, selected)
+    };
+    let painter = ui.painter();
+    // Every tab is a box (button grey, the selection colour when selected), so it's clear
+    // which ✕ belongs to which title.
+    painter.rect(
+        rect,
+        visuals.corner_radius,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        StrokeKind::Inside,
+    );
+    let text_pos = pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_pos, galley, visuals.text_color());
+    if close.hovered() {
+        let fill = ui.visuals().widgets.hovered.bg_fill;
+        painter.rect_filled(x_rect, visuals.corner_radius, fill);
+    }
+    let x = x_rect.shrink(x_size * 0.3);
+    let stroke = Stroke::new(1.2, visuals.text_color());
+    painter.line_segment([x.left_top(), x.right_bottom()], stroke);
+    painter.line_segment([x.right_top(), x.left_bottom()], stroke);
+    (tab_response, close)
+}
+
 /// A floppy disk drawn as an outline, to match the New and Open glyphs (the font only has a
 /// filled 💾).
 fn save_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
@@ -678,8 +742,8 @@ impl App {
             ui.horizontal(|ui| {
                 for (i, tab) in self.tabs.iter().enumerate() {
                     let dot = if tab.doc.is_dirty() { "● " } else { "" };
-                    let label =
-                        ui.selectable_label(i == self.active, format!("{dot}{}", tab.title()));
+                    let title = format!("{dot}{}", tab.title());
+                    let (label, x) = tab_button(ui, tab.id, &title, i == self.active);
                     let label = match &tab.doc.path {
                         Some(path) => label.on_hover_text(path.display().to_string()),
                         None => label,
@@ -687,11 +751,9 @@ impl App {
                     if label.clicked() {
                         activate = Some(i);
                     }
-                    let x = ui.add(egui::Button::new("✕").small().frame(false));
                     if label.middle_clicked() || x.on_hover_text("Close (Ctrl+W)").clicked() {
                         close = Some(tab.id);
                     }
-                    ui.add_space(6.0);
                 }
             });
         });
@@ -1127,6 +1189,19 @@ mod tests {
             out.textures_delta.clear();
         }
 
+        fn click(&mut self, app: &mut App, pos: egui::Pos2) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.run(app, vec![egui::Event::PointerMoved(pos)]);
+            self.run(app, vec![button(true)]);
+            self.run(app, vec![button(false)]);
+            self.time += 1.0;
+        }
+
         fn double_click(&mut self, app: &mut App, pos: egui::Pos2) {
             let button = |pressed| egui::Event::PointerButton {
                 pos,
@@ -1142,6 +1217,27 @@ mod tests {
             // Long enough that the next press isn't a third click.
             self.time += 1.0;
         }
+    }
+
+    #[test]
+    fn a_tab_selects_on_click_and_its_close_button_closes_it() {
+        let (ctx, mut app) = app();
+        app.add_tab(Doc::new(None), 0);
+        let (first, second) = (app.tabs[0].id, app.tabs[1].id);
+        let mut frames = Frames { ctx, time: 0.0 };
+        frames.run(&mut app, vec![]);
+        frames.run(&mut app, vec![]);
+        let rect = |frames: &Frames, id| frames.ctx.read_response(id).unwrap().rect;
+
+        let tab = rect(&frames, egui::Id::unique(("tab", first)));
+        frames.click(&mut app, tab.left_center() + egui::vec2(10.0, 0.0));
+        assert_eq!(app.tab().id, first, "clicking the title selects the tab");
+
+        let close = rect(&frames, tab_close_id(first));
+        assert!(tab.contains_rect(close), "the ✕ is inside its tab");
+        frames.click(&mut app, close.center());
+        assert!(app.index(first).is_none(), "the ✕ closes its own tab");
+        assert_eq!(app.tab().id, second);
     }
 
     #[test]

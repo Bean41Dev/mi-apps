@@ -1079,7 +1079,7 @@ impl App {
             let save = "Save (Ctrl+S)";
             button(ui, icon::FLOPPY_DISK, save, can_save, None, Command::Save);
             ui.separator();
-            let wrap = "Word wrap: break long lines at the window's edge";
+            let wrap = "Word wrap";
             let on = Some(self.settings.word_wrap);
             button(
                 ui,
@@ -1089,13 +1089,8 @@ impl App {
                 on,
                 Command::WordWrap,
             );
-            let tail = if doc.path.is_some() {
-                "Tail: follow the end of this file as it grows"
-            } else {
-                "Tail: for files saved on disk"
-            };
             let (enabled, on) = (doc.path.is_some(), Some(tab.tail));
-            button(ui, icon::QUEUE, tail, enabled, on, Command::Tail);
+            button(ui, icon::QUEUE, "Tail file", enabled, on, Command::Tail);
         });
         command
     }

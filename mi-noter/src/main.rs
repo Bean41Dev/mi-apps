@@ -137,6 +137,11 @@ fn editor_id() -> egui::Id {
     egui::Id::unique("editor")
 }
 
+/// The empty space behind the tabs.
+fn tab_bar_id() -> egui::Id {
+    egui::Id::unique("tab_bar")
+}
+
 struct App {
     tabs: Vec<Tab>,
     active: usize,
@@ -541,7 +546,36 @@ impl App {
         command
     }
 
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+    /// Icon buttons for the common file commands, with the shortcuts in their tooltips.
+    fn toolbar(&self, ui: &mut egui::Ui) -> Option<Command> {
+        let doc = &self.tab().doc;
+        let can_save = doc.is_dirty() && doc.read_only.is_none();
+        let mut command = None;
+        ui.horizontal(|ui| {
+            let mut icon =
+                |ui: &mut egui::Ui, icon: &str, hint: &str, enabled: bool, c: Command| {
+                    let button = egui::Button::new(egui::RichText::new(icon).size(16.0))
+                        .frame_when_inactive(false);
+                    let response = ui.add_enabled(enabled, button);
+                    if response
+                        .on_hover_text(hint)
+                        .on_disabled_hover_text(hint)
+                        .clicked()
+                    {
+                        command = Some(c);
+                    }
+                };
+            icon(ui, "🗋", "New (Ctrl+N)", true, Command::New);
+            icon(ui, "🗁", "Open… (Ctrl+O)", true, Command::Open);
+            icon(ui, "💾", "Save (Ctrl+S)", can_save, Command::Save);
+        });
+        command
+    }
+
+    /// Returns true when the empty space next to the tabs was double-clicked (a new file).
+    fn tab_bar(&mut self, ui: &mut egui::Ui) -> bool {
+        // Added before the tabs, so the tabs (on top) still get their own clicks.
+        let background = ui.interact(ui.max_rect(), tab_bar_id(), egui::Sense::click());
         let (mut activate, mut close) = (None, None);
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -570,6 +604,7 @@ impl App {
         if let Some(id) = close {
             self.close(id);
         }
+        background.double_clicked()
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -820,6 +855,9 @@ impl eframe::App for App {
         let menu = egui::Panel::top("menu")
             .show(ui, |ui| self.menu_bar(ui))
             .inner;
+        let toolbar = egui::Panel::top("toolbar")
+            .show(ui, |ui| self.toolbar(ui))
+            .inner;
         if modal {
             ctx.memory_mut(|m| m.surrender_focus(editor_id()));
         } else {
@@ -839,12 +877,18 @@ impl eframe::App for App {
             if zoom != 1.0 {
                 self.zoom *= zoom;
             }
-            commands.extend(menu);
+            commands.extend(menu.or(toolbar));
             for command in commands {
                 self.run(&ctx, command);
             }
         }
-        egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
+        if egui::Panel::top("tabs")
+            .show(ui, |ui| self.tab_bar(ui))
+            .inner
+            && !modal
+        {
+            self.run(&ctx, Command::New);
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
 
         let tab = &mut self.tabs[self.active];
@@ -953,6 +997,69 @@ mod tests {
         // Never checks for updates: tests stay off the network.
         let updates = Updates::new("mi-noter", "0.0.0");
         (ctx.clone(), App::new(ctx, settings, updates, Vec::new()))
+    }
+
+    /// Runs the whole app headless, one frame per event list, 50 ms apart.
+    struct Frames {
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Frames {
+        fn run(&mut self, app: &mut App, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                events,
+                time: Some(self.time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 680.0),
+                )),
+                ..Default::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut out = self
+                .ctx
+                .run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            // No renderer here to take the font atlas.
+            out.textures_delta.clear();
+        }
+
+        fn double_click(&mut self, app: &mut App, pos: egui::Pos2) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.run(app, vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..2 {
+                self.run(app, vec![button(true)]);
+                self.run(app, vec![button(false)]);
+            }
+            // Long enough that the next press isn't a third click.
+            self.time += 1.0;
+        }
+    }
+
+    #[test]
+    fn double_clicking_next_to_the_tabs_makes_a_new_file() {
+        let (ctx, mut app) = app();
+        let mut frames = Frames { ctx, time: 0.0 };
+        frames.run(&mut app, vec![]);
+        frames.run(&mut app, vec![]);
+        let bar = frames.ctx.read_response(tab_bar_id()).unwrap().rect;
+
+        frames.double_click(&mut app, bar.left_center() + egui::vec2(20.0, 0.0));
+        assert_eq!(
+            app.tabs.len(),
+            1,
+            "double-clicking a tab doesn't make a file"
+        );
+
+        frames.double_click(&mut app, bar.right_center() - egui::vec2(20.0, 0.0));
+        assert_eq!(app.tabs.len(), 2, "the empty space does");
+        assert_eq!(app.active, 1);
     }
 
     fn quit(app: &mut App, ctx: &egui::Context) {

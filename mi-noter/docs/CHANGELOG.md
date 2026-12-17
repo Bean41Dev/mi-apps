@@ -8,6 +8,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 - Syntax highlighting for dozens of languages, picked from the file name or first line; the
   language is shown in the status bar.
+- A toolbar with New, Open and Save buttons.
+- Double-clicking the empty space next to the tabs makes a new file.
 
 ### Fixed
 

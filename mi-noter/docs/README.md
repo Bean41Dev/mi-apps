@@ -10,6 +10,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
 
 - **Tabs**: New (Ctrl+N), Open (Ctrl+O, several files at once), Save (Ctrl+S), Save As
   (Ctrl+Shift+S), Close (Ctrl+W, middle click or ✕), Ctrl+Tab / Ctrl+PgUp/PgDn to switch.
+  - A toolbar under the menus has New, Open and Save as icons (tooltips name them and their
+    shortcuts; Save is greyed out when there's nothing to save). Double-clicking the empty
+    space next to the tabs also makes a new file.
   - The first file opened replaces the empty "Untitled" tab; opening a file that's already
     open switches to its tab.
   - ● in the tab and window title marks unsaved changes. Closing a tab or quitting (Ctrl+Q or

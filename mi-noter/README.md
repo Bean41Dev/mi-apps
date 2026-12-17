@@ -6,7 +6,8 @@ stays responsive while you edit them.
 ## Features
 
 - **Tabs**: open several files; a ● marks unsaved changes, and closing or quitting asks
-  before anything is lost.
+  before anything is lost. A toolbar for New, Open and Save; double-click next to the tabs
+  for a new file.
 - **Editing**: line numbers, current-line highlight, mouse and keyboard selection, clipboard,
   undo/redo (a word at a time), automatic indentation, Tab/Shift+Tab to indent selected
   lines, and input methods for languages like Japanese or Chinese.

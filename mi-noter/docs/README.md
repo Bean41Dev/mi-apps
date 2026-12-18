@@ -61,10 +61,12 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     caret that goes into it (Right from the line's end, find, Go to line) opens it, and so
     does an edit of the folded line. Folding with carets in the block moves them to the end
     of the folded line. Folds are per tab and not remembered.
-  - View > Collapse, also by keys: Ctrl+Alt+Left collapses one level more, from the deepest
-    (every open block whose blocks inside are all collapsed, or that has none); Ctrl+Alt+Right
-    expands one level, from the outermost (the collapsed blocks on screen; the ones inside
-    them stay collapsed); Ctrl+Alt+Up collapses all, Ctrl+Alt+Down expands all.
+  - View > Collapse, also by keys: Alt+Shift+Left collapses one level more, from the deepest
+    (every open block whose blocks inside are all collapsed, or that has none);
+    Alt+Shift+Right expands one level, from the outermost (the collapsed blocks on screen;
+    the ones inside them stay collapsed); Alt+Shift+Up collapses all, Alt+Shift+Down expands
+    all. Ctrl+Alt+arrows do the same where the desktop lets them through (KDE does; GNOME
+    keeps them for switching workspaces, in a setting its Settings app doesn't show).
   - IME: the composition is drawn at the cursor and only becomes text when committed.
   - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is). It
     stops at 6 and 72 points, so zooming back reacts at once.

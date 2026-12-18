@@ -159,10 +159,17 @@ enum Command {
 const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const CMD_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
+const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
 /// variants come first. Undo, clipboard and Select All are keys of the editor itself.
-const SHORTCUTS: [(Modifiers, Key, Command); 24] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 28] = [
+    // GNOME keeps Ctrl+Alt+arrows for switching workspaces (in a setting its Settings app
+    // doesn't show), so collapsing has Alt+Shift+arrows too.
+    (ALT_SHIFT, Key::ArrowLeft, Command::FoldLevel),
+    (ALT_SHIFT, Key::ArrowRight, Command::UnfoldLevel),
+    (ALT_SHIFT, Key::ArrowUp, Command::FoldAll),
+    (ALT_SHIFT, Key::ArrowDown, Command::UnfoldAll),
     (CMD_ALT, Key::ArrowLeft, Command::FoldLevel),
     (CMD_ALT, Key::ArrowRight, Command::UnfoldLevel),
     (CMD_ALT, Key::ArrowUp, Command::FoldAll),
@@ -1076,17 +1083,17 @@ impl App {
                     item(
                         ui,
                         "Collapse One Level",
-                        "Ctrl+Alt+Left",
+                        "Alt+Shift+Left",
                         Command::FoldLevel,
                     );
                     item(
                         ui,
                         "Expand One Level",
-                        "Ctrl+Alt+Right",
+                        "Alt+Shift+Right",
                         Command::UnfoldLevel,
                     );
-                    item(ui, "Collapse All", "Ctrl+Alt+Up", Command::FoldAll);
-                    item(ui, "Expand All", "Ctrl+Alt+Down", Command::UnfoldAll);
+                    item(ui, "Collapse All", "Alt+Shift+Up", Command::FoldAll);
+                    item(ui, "Expand All", "Alt+Shift+Down", Command::UnfoldAll);
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1996,6 +2003,33 @@ mod tests {
             "the same ones again change nothing"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn collapse_keys_work_with_alt_shift_and_ctrl_alt() {
+        let (ctx, mut app) = app();
+        let mut frames = Frames { ctx, time: 0.0 };
+        // A caret in a block that collapses moves to the end of the block's first line.
+        let caret_in_block = |app: &mut App| {
+            let doc = &mut app.tab_mut().doc;
+            doc.select(doc::Selection::cursor(doc.len_chars() - 3));
+        };
+        app.tabs[0]
+            .doc
+            .replace(0..0, "a {\n  b\n}", EditKind::Other);
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for mods in [ALT_SHIFT, CMD_ALT] {
+            caret_in_block(&mut app);
+            frames.run(&mut app, vec![key(Key::ArrowUp, mods)]);
+            assert_eq!(app.tab().doc.sel.head, 3, "collapsed with {mods:?}");
+            frames.run(&mut app, vec![key(Key::ArrowDown, mods)]);
+        }
     }
 
     #[test]

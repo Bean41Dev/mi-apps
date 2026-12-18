@@ -21,7 +21,7 @@ use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
 use mi_kit::widgets::{self, icon};
 
-use doc::{Doc, LineEnding, Selection};
+use doc::{Doc, Encoding, LineEnding, Selection};
 use files::{Done, Jobs, Pick};
 use find::{Action, FindBar};
 use settings::{FONT_SIZES, Settings, TAB_WIDTHS};
@@ -148,6 +148,8 @@ enum Command {
     WordWrap,
     /// Save with these line endings from now on.
     LineEndings(LineEnding),
+    /// Save in this encoding from now on.
+    Encoding(Encoding),
     /// Fold one level more, from the deepest blocks.
     FoldLevel,
     /// Open one level, from the outermost folds.
@@ -396,6 +398,31 @@ fn toggle_button<'a>(ui: &egui::Ui, on: bool, atoms: impl egui::IntoAtoms<'a>) -
     } else {
         button
     }
+}
+
+/// A status bar item whose menu opens upwards with `options` (label, whether it's the current
+/// one); the one chosen.
+fn status_menu(
+    ui: &mut egui::Ui,
+    text: String,
+    hint: String,
+    enabled: bool,
+    options: &[(String, bool)],
+) -> Option<usize> {
+    let button = egui::Button::new(text).frame_when_inactive(false);
+    let response = ui.add_enabled(enabled, button).on_hover_text(hint);
+    let mut chosen = None;
+    // Right-aligned above it: the status bar is at the window's bottom.
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::TOP_END)
+        .show(|ui| {
+            for (i, (label, current)) in options.iter().enumerate() {
+                if ui.add(egui::Button::selectable(*current, label)).clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+    chosen
 }
 
 /// The text size zoom stays within, in points.
@@ -647,7 +674,7 @@ impl App {
             Some(path) if !save_as => {
                 let rope = doc.rope.clone();
                 self.jobs
-                    .save(id, path.clone(), rope, doc.eol, doc.bom, doc.state());
+                    .save(id, path.clone(), rope, doc.eol, doc.encoding, doc.state());
             }
             path => {
                 let folder = files::dialog_folder(path.as_deref());
@@ -984,6 +1011,7 @@ impl App {
                 self.tab_mut().view.reveal();
             }
             Command::LineEndings(eol) => eol.apply(&mut self.tab_mut().doc),
+            Command::Encoding(encoding) => encoding.apply(&mut self.tab_mut().doc),
             Command::FoldLevel | Command::UnfoldLevel | Command::FoldAll | Command::UnfoldAll => {
                 let tab_width = self.settings.tab_width;
                 let tab = &mut self.tabs[self.active];
@@ -1230,7 +1258,13 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(self.tab().view.highlight.name().unwrap_or("Plain text"));
                 ui.separator();
-                ui.label(if doc.bom { "UTF-8 BOM" } else { "UTF-8" });
+                let editable = doc.read_only.is_none();
+                let options = Encoding::ALL.map(|e| (e.menu_label().to_owned(), doc.encoding == e));
+                let hint = "Encoding: click to save in another";
+                let label = doc.encoding.label().to_owned();
+                if let Some(i) = status_menu(ui, label, hint.into(), editable, &options) {
+                    command = Some(Command::Encoding(Encoding::ALL[i]));
+                }
                 ui.separator();
                 let (text, hint) = if doc.mixed_eol {
                     let hint = format!(
@@ -1242,22 +1276,14 @@ impl App {
                     let hint = "Line endings: click to change".to_owned();
                     (doc.eol.label().to_owned(), hint)
                 };
-                let button = egui::Button::new(text).frame_when_inactive(false);
-                let response = ui
-                    .add_enabled(doc.read_only.is_none(), button)
-                    .on_hover_text(hint);
-                // Opens upwards, right-aligned: the status bar is at the window's bottom.
-                egui::Popup::menu(&response)
-                    .align(egui::RectAlign::TOP_END)
-                    .show(|ui| {
-                        for eol in [LineEnding::Lf, LineEnding::Crlf] {
-                            let label = format!("{} ({})", eol.label(), eol.systems());
-                            let current = doc.eol == eol && !doc.mixed_eol;
-                            if ui.add(egui::Button::selectable(current, label)).clicked() {
-                                command = Some(Command::LineEndings(eol));
-                            }
-                        }
-                    });
+                let endings = [LineEnding::Lf, LineEnding::Crlf];
+                let options = endings.map(|eol| {
+                    let label = format!("{} ({})", eol.label(), eol.systems());
+                    (label, doc.eol == eol && !doc.mixed_eol)
+                });
+                if let Some(i) = status_menu(ui, text, hint, editable, &options) {
+                    command = Some(Command::LineEndings(endings[i]));
+                }
                 if (self.zoom - 1.0).abs() > 0.01 {
                     ui.separator();
                     ui.label(format!("{:.0}%", self.zoom * 100.0));
@@ -2030,6 +2056,35 @@ mod tests {
             assert_eq!(app.tab().doc.sel.head, 3, "collapsed with {mods:?}");
             frames.run(&mut app, vec![key(Key::ArrowDown, mods)]);
         }
+    }
+
+    #[test]
+    fn a_windows_1252_file_converts_on_save_and_refuses_chars_it_lacks() {
+        let (ctx, mut app) = app();
+        let dir = std::env::temp_dir().join(format!("mi-noter-enc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, b"caf\xE9\n").unwrap();
+        app.open_path(path.clone());
+        wait_for_loads(&mut app);
+        assert_eq!(app.tab().doc.encoding, Encoding::Windows1252);
+        assert_eq!(app.tab().doc.rope, "café\n");
+
+        // "→" has no byte in Windows-1252: the save stops, the file stays as it was.
+        let doc = &mut app.tab_mut().doc;
+        doc.replace(0..0, "→ ", EditKind::Other);
+        app.run(&ctx, Command::Save);
+        wait_until(&mut app, |app| !app.errors.is_empty());
+        assert!(app.errors[0].contains("can't be written in Windows-1252"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xE9\n");
+        assert!(app.tab().doc.is_dirty());
+
+        app.errors.clear();
+        app.run(&ctx, Command::Encoding(Encoding::Utf8));
+        app.run(&ctx, Command::Save);
+        wait_until(&mut app, |app| !app.tab().doc.is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "→ café\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

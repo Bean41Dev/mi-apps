@@ -4,6 +4,14 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- UTF-16 and Windows-1252 (Latin-1) files open and save in their encoding. Before, files
+  that weren't UTF-8 opened read-only; now only binary files do.
+- Click the encoding in the status bar to save in another one (UTF-8, UTF-8 BOM, UTF-16 LE
+  or BE, Windows-1252). A character the chosen encoding can't hold stops the save with a
+  message instead of being lost.
+
 ## 0.11.0 (2026-12-18)
 
 ### Added

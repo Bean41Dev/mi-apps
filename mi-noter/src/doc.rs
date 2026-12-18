@@ -40,6 +40,54 @@ impl LineEnding {
     }
 }
 
+/// How the text is stored in the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Encoding {
+    Utf8,
+    /// UTF-8 starting with a byte order mark.
+    Utf8Bom,
+    /// UTF-16 little-endian, with a byte order mark (written, and needed to be recognised).
+    Utf16Le,
+    Utf16Be,
+    /// The Latin-1 superset Windows calls ANSI (and Notepad++ too).
+    Windows1252,
+}
+
+impl Encoding {
+    pub const ALL: [Self; 5] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::Utf16Le,
+        Self::Utf16Be,
+        Self::Windows1252,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Windows1252 => "Windows-1252",
+        }
+    }
+
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::Windows1252 => "Windows-1252 (Latin-1)",
+            other => other.label(),
+        }
+    }
+
+    /// From now on, saving writes the text in `self`. Unsaved until then.
+    pub fn apply(self, doc: &mut Doc) {
+        if doc.encoding != self {
+            doc.encoding = self;
+            doc.mark_unsaved();
+        }
+    }
+}
+
 /// A selection in char indices; `head` is where the cursor is, `anchor` where the selection
 /// started. Empty when they're equal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -82,8 +130,8 @@ pub struct Loaded {
     pub eol: LineEnding,
     /// The file had both CRLF and LF endings; saving writes `eol` everywhere.
     pub mixed_eol: bool,
-    pub bom: bool,
-    /// Why the document can't be edited, e.g. the file isn't valid UTF-8.
+    pub encoding: Encoding,
+    /// Why the document can't be edited, e.g. the file is binary.
     pub read_only: Option<String>,
     /// Widest line in columns (tabs expanded), for the horizontal scroll range.
     pub max_cols: usize,
@@ -113,7 +161,7 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     pub eol: LineEnding,
     pub mixed_eol: bool,
-    pub bom: bool,
+    pub encoding: Encoding,
     pub read_only: Option<String>,
     /// The main selection: the one the view follows, find and the status bar use.
     pub sel: Selection,
@@ -142,7 +190,7 @@ impl Doc {
             path,
             eol: LineEnding::Lf,
             mixed_eol: false,
-            bom: false,
+            encoding: Encoding::Utf8,
             read_only: None,
             sel: Selection::default(),
             others: Vec::new(),
@@ -161,7 +209,7 @@ impl Doc {
             rope: Rope::from_str(&loaded.text),
             eol: loaded.eol,
             mixed_eol: loaded.mixed_eol,
-            bom: loaded.bom,
+            encoding: loaded.encoding,
             read_only: loaded.read_only,
             disk: loaded.stamp,
             ..Self::new(Some(loaded.path))
@@ -187,7 +235,7 @@ impl Doc {
         }
         self.eol = loaded.eol;
         self.mixed_eol = loaded.mixed_eol;
-        self.bom = loaded.bom;
+        self.encoding = loaded.encoding;
         self.read_only = loaded.read_only;
         self.disk = loaded.stamp;
         self.mark_saved(self.state());

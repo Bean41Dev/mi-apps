@@ -27,9 +27,10 @@ stays responsive while you edit them.
   (View menu).
 - **Several carets**: Ctrl+click adds one, Ctrl+Shift+click puts one on each line down (or
   up) to the click; typing and deleting happen at all of them, Esc goes back to one.
-- **Keeps your files as they were**: LF or CRLF line endings and a UTF-8 byte order mark are
-  kept on save, permissions and symlinks too. Files that aren't UTF-8 open read-only rather
-  than being changed.
+- **Keeps your files as they were**: LF or CRLF line endings, the encoding (UTF-8 with or
+  without byte order mark, UTF-16, Windows-1252 / Latin-1) and permissions and symlinks are
+  kept on save; both encoding and line endings can be changed from the status bar. Binary
+  files open read-only rather than being changed.
 - **Settings**: light, dark or system theme, font size, tab width, spaces or tabs.
 
 ## Install

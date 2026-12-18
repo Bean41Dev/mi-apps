@@ -106,7 +106,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     all files when empty.
   - Searches the files on disk (not unsaved changes in open tabs), skipping hidden folders
     (`.git`…), symlinked folders, binary files (a NUL in the first 8000 bytes) and files over
-    256 MB. Files that aren't UTF-8 are searched too.
+    256 MB. Files that aren't UTF-8 are searched too, as bytes: their non-ASCII text (é in
+    Windows-1252, anything in UTF-16) doesn't match a query typed in the app.
   - Results stream in while it runs, grouped by file with the matches highlighted. Clicking
     a file's heading (⊟ / ⊞ in front) hides or shows its lines; a new search shows all. A line
     whose first match lies beyond the panel's width is shown from shortly before it, with
@@ -118,8 +119,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   opens Go to line), how many carets when there are several,
   selection length (and lines), zoom, Read-only, line endings (LF,
   CRLF, or "Mixed → CRLF"; a click opens a menu upwards to save with LF or CRLF from now on,
-  which makes the file unsaved), UTF-8 / UTF-8 BOM, the language, and a spinner while files
-  are being read.
+  which makes the file unsaved), the encoding (UTF-8, UTF-8 BOM, UTF-16 LE/BE,
+  Windows-1252; a click opens the same kind of menu to save in another), the language, and
+  a spinner while files are being read.
 - **Open Recent** (File menu): the last files opened or saved (20 by default, 0–50 in
   Settings), newest first, home folder shown as `~`, and Clear Recent. Files opened from Find
   in Files results aren't added (saving one does add it). A file that's gone since shows the
@@ -195,12 +197,12 @@ shows up under "Open with" for text files. Publishing a release is covered in
 |---|---|
 | `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, Go to line, path box, settings modal |
 | `wayland.rs` | What winit doesn't do on Wayland, on a thread with the window's connection (`Wayland`): dropped files (`text/uri-list`) and coming to the front (xdg-activation) |
-| `doc.rs` | `Doc`: rope, path, line ending, BOM, read-only reason, selection, undo/redo groups and the saved state |
+| `doc.rs` | `Doc`: rope, path, line ending, encoding, read-only reason, selection, undo/redo groups and the saved state |
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
 | `instance.rs` | One window: the socket, handing files to the running mi-noter, and taking them there |
-| `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (BOM, CRLF, UTF-8 check) |
+| `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (encodings, BOMs, CRLF) |
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
@@ -258,9 +260,13 @@ Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the se
 - **Safe save** (`mi_kit::fs::write_atomic`): temp file + fsync + rename, keeping the
   permissions and group; symlinks are followed so they stay links; files with other hard
   links, other owners, or in folders we can't create files in are written in place instead.
-- **Encodings:** UTF-8 with or without BOM is edited. A file that isn't valid UTF-8 is shown
-  with replacement characters and opened read-only (no edits, no save), so it's never
-  silently changed.
+- **Encodings** (`files::decode_text`, `encode`): a byte order mark decides (UTF-8, UTF-16
+  LE/BE); without one, valid UTF-8 is UTF-8, a file with NUL bytes is binary, and anything
+  else is Windows-1252 (Latin-1 and the 32 chars Windows adds; the 5 bytes it leaves
+  undefined keep a control char, so every byte reads and writes back the same). Binary files
+  and broken UTF-16 / BOM-marked UTF-8 open read-only, with replacement characters. Saving
+  writes the file's encoding (UTF-16 always with its BOM); a char it has no bytes for (e.g.
+  "→" in Windows-1252) stops the save with a message, leaving the file as it was.
 - **File dialogs** go through the XDG portal, so KDE and GNOME show their own dialog without
   GTK. If the portal isn't there (bare i3/sway), a small in-app box asks for the path.
 - **Fonts:** eframe's system font fallback provides glyphs (CJK, Arabic…) that egui's built-in
@@ -296,7 +302,9 @@ Also:
 - Started from a terminal that doesn't pass an activation token (Ghostty, for one) while
   mi-noter runs, the file opens as a tab but the window is only highlighted in the task bar:
   on Wayland only the compositor decides, and it wants a token from what you last used.
-- Not yet (see [TODO.md](TODO.md)): other encodings.
+- Encodings: UTF-16 without a byte order mark opens as binary, and other single-byte
+  encodings (Cyrillic, Greek, Central European) as Windows-1252, so their letters look wrong
+  (saving still writes the same bytes back).
 - Word wrap counts every char as one column, so wide chars (CJK, emoji) can run past the
   window's edge.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and

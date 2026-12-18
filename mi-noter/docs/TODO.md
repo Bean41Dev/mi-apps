@@ -14,7 +14,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [x] File changed on disk (checked every second, reload or ask)
 - [x] Word wrap (View menu, by columns of the monospace font)
 - [x] Recent files
-- [ ] Other encodings (Latin-1, UTF-16)
+- [x] Other encodings (UTF-16 and Windows-1252 / Latin-1, status bar menu)
 
 ## Bugs
 

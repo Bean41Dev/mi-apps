@@ -13,7 +13,7 @@ use std::time::Duration;
 use eframe::egui;
 use ropey::Rope;
 
-use crate::doc::{LineEnding, Loaded};
+use crate::doc::{Encoding, LineEnding, Loaded};
 use crate::portal;
 
 /// What a file dialog was opened for.
@@ -161,11 +161,19 @@ impl Jobs {
         path: PathBuf,
         rope: Rope,
         eol: LineEnding,
-        bom: bool,
+        encoding: Encoding,
         state: Option<u64>,
     ) {
         self.spawn(move || {
-            let result = mi_kit::fs::write_atomic(&path, &encode(&rope, eol, bom));
+            // A char the encoding has no bytes for stops the save: the file stays as it was.
+            let result = match encode(&rope, eol, encoding) {
+                Ok(bytes) => mi_kit::fs::write_atomic(&path, &bytes),
+                Err(c) => Err(io::Error::other(format!(
+                    "“{c}” can't be written in {}. Click the encoding in the status bar to \
+                     choose UTF-8.",
+                    encoding.label()
+                ))),
+            };
             Done::Saved {
                 stamp: stamp(&path),
                 result,
@@ -216,21 +224,76 @@ fn watch(list: &Arc<Mutex<Vec<PathBuf>>>, out: &Sender<Done>, ctx: &egui::Contex
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// Decodes a file: strips a UTF-8 BOM, converts CRLF to '\n' and remembers which ending the
-/// file used. A file that isn't valid UTF-8 is shown with replacement characters and opened
-/// read-only, so it's never silently changed.
-pub fn decode(path: PathBuf, mut bytes: Vec<u8>) -> Loaded {
-    let bom = bytes.starts_with(BOM);
-    if bom {
-        bytes.drain(..BOM.len());
-    }
-    let (text, read_only) = match String::from_utf8(bytes) {
-        Ok(text) => (text, None),
-        Err(e) => (
-            String::from_utf8_lossy(e.as_bytes()).into_owned(),
-            Some("Not valid UTF-8: opened read-only so it isn't changed.".to_owned()),
-        ),
+const UTF16_LE_BOM: &[u8] = b"\xFF\xFE";
+const UTF16_BE_BOM: &[u8] = b"\xFE\xFF";
+
+/// Windows-1252's chars for the bytes 0x80–0x9F (0xA0–0xFF are Latin-1's, the same as their
+/// code points). The five it leaves undefined keep the control char of their number, as
+/// browsers do, so every byte reads and writes back the same.
+const CP1252: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}',
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
+];
+
+/// The file's text and how it's stored: a byte order mark decides, else valid UTF-8 is
+/// UTF-8, a file with NUL bytes is binary (shown read-only), and the rest is Windows-1252,
+/// which has a char for every byte.
+// shortcut: UTF-16 without a byte order mark opens as binary, and other single-byte
+// encodings (Cyrillic, Greek…) as Windows-1252; detect them if files like that turn up.
+fn decode_text(bytes: Vec<u8>) -> (String, Encoding, Option<String>) {
+    let read_only = |why: &str| Some(format!("{why}: opened read-only so it isn't changed."));
+    let utf16 = |bytes: &[u8], from: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&b| from(b)).collect();
+        match String::from_utf16(&units) {
+            Ok(text) if bytes.len().is_multiple_of(2) => (text, None),
+            _ => (
+                String::from_utf16_lossy(&units),
+                read_only("Not valid UTF-16"),
+            ),
+        }
     };
+    if let Some(rest) = bytes.strip_prefix(UTF16_LE_BOM) {
+        let (text, ro) = utf16(rest, u16::from_le_bytes);
+        return (text, Encoding::Utf16Le, ro);
+    }
+    if let Some(rest) = bytes.strip_prefix(UTF16_BE_BOM) {
+        let (text, ro) = utf16(rest, u16::from_be_bytes);
+        return (text, Encoding::Utf16Be, ro);
+    }
+    if let Some(rest) = bytes.strip_prefix(BOM) {
+        return match std::str::from_utf8(rest) {
+            Ok(text) => (text.to_owned(), Encoding::Utf8Bom, None),
+            Err(_) => (
+                String::from_utf8_lossy(rest).into_owned(),
+                Encoding::Utf8Bom,
+                read_only("Not valid UTF-8"),
+            ),
+        };
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, Encoding::Utf8, None),
+        Err(e) if e.as_bytes().contains(&0) => (
+            String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            Encoding::Utf8,
+            read_only("A binary file"),
+        ),
+        Err(e) => {
+            let text = (e.as_bytes().iter())
+                .map(|&b| match b {
+                    0x80..=0x9F => CP1252[usize::from(b - 0x80)],
+                    _ => char::from(b),
+                })
+                .collect();
+            (text, Encoding::Windows1252, None)
+        }
+    }
+}
+
+/// Decodes a file (see `decode_text`), converts CRLF to '\n' and remembers which ending the
+/// file used. A file it can't decode is shown with replacement characters and opened
+/// read-only, so it's never silently changed.
+pub fn decode(path: PathBuf, bytes: Vec<u8>) -> Loaded {
+    let (text, encoding, read_only) = decode_text(bytes);
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count() - crlf;
     let (text, eol) = if crlf > 0 && crlf >= lf {
@@ -246,32 +309,56 @@ pub fn decode(path: PathBuf, mut bytes: Vec<u8>) -> Loaded {
         text,
         eol,
         mixed_eol: crlf > 0 && lf > 0,
-        bom,
+        encoding,
         read_only,
         max_cols,
         stamp: None,
     }
 }
 
-pub fn encode(rope: &Rope, eol: LineEnding, bom: bool) -> Vec<u8> {
+/// The file's bytes; the first char that `encoding` has no bytes for if there is one.
+pub fn encode(rope: &Rope, eol: LineEnding, encoding: Encoding) -> Result<Vec<u8>, char> {
     let mut out = Vec::with_capacity(rope.len_bytes() + rope.len_lines() + BOM.len());
-    if bom {
-        out.extend_from_slice(BOM);
-    }
+    let push = |out: &mut Vec<u8>, s: &str| -> Result<(), char> {
+        match encoding {
+            Encoding::Utf8 | Encoding::Utf8Bom => out.extend_from_slice(s.as_bytes()),
+            Encoding::Utf16Le => s.encode_utf16().for_each(|u| out.extend(u.to_le_bytes())),
+            Encoding::Utf16Be => s.encode_utf16().for_each(|u| out.extend(u.to_be_bytes())),
+            Encoding::Windows1252 => {
+                for c in s.chars() {
+                    let byte = match u32::from(c) {
+                        n @ (0..0x80 | 0xA0..=0xFF) => n as u8,
+                        _ => match CP1252.iter().position(|&w| w == c) {
+                            Some(i) => 0x80 + i as u8,
+                            None => return Err(c),
+                        },
+                    };
+                    out.push(byte);
+                }
+            }
+        }
+        Ok(())
+    };
+    out.extend_from_slice(match encoding {
+        Encoding::Utf8Bom => BOM,
+        Encoding::Utf16Le => UTF16_LE_BOM,
+        Encoding::Utf16Be => UTF16_BE_BOM,
+        Encoding::Utf8 | Encoding::Windows1252 => b"",
+    });
     for chunk in rope.chunks() {
         match eol {
-            LineEnding::Lf => out.extend_from_slice(chunk.as_bytes()),
+            LineEnding::Lf => push(&mut out, chunk)?,
             LineEnding::Crlf => {
                 for (i, part) in chunk.split('\n').enumerate() {
                     if i > 0 {
-                        out.extend_from_slice(b"\r\n");
+                        push(&mut out, "\r\n")?;
                     }
-                    out.extend_from_slice(part.as_bytes());
+                    push(&mut out, part)?;
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The folder to start a file dialog in: next to the current file, else the home folder.
@@ -287,25 +374,54 @@ mod tests {
 
     fn round_trip(bytes: &[u8]) -> (Loaded, Vec<u8>) {
         let loaded = decode(PathBuf::from("/x"), bytes.to_vec());
-        let saved = encode(&Rope::from_str(&loaded.text), loaded.eol, loaded.bom);
+        let rope = Rope::from_str(&loaded.text);
+        let saved = encode(&rope, loaded.eol, loaded.encoding).unwrap();
         (loaded, saved)
     }
 
     #[test]
-    fn line_endings_and_bom_survive_a_round_trip() {
-        for bytes in [
-            &b"a\nb\n"[..],
-            b"a\r\nb\r\n",
-            b"\xEF\xBB\xBFa\r\nb",
-            b"lone\rcr\n",
-            b"\r\r\n",
-            b"",
+    fn line_endings_and_encodings_survive_a_round_trip() {
+        let all_bytes: Vec<u8> = (1..=255).filter(|&b| b != b'\r').collect();
+        for (bytes, encoding) in [
+            (&b"a\nb\n"[..], Encoding::Utf8),
+            (b"a\r\nb\r\n", Encoding::Utf8),
+            (b"\xEF\xBB\xBFa\r\nb", Encoding::Utf8Bom),
+            (b"lone\rcr\n", Encoding::Utf8),
+            (b"\r\r\n", Encoding::Utf8),
+            (b"", Encoding::Utf8),
+            (b"\xFF\xFEc\0a\0f\0\xE9\0\r\0\n\0", Encoding::Utf16Le),
+            (
+                b"\xFE\xFF\0c\0a\0f\0\xE9\xD8\x3D\xDE\x00",
+                Encoding::Utf16Be,
+            ),
+            (b"caf\xE9 \x80 \x81 \x9F\n", Encoding::Windows1252),
+            (&all_bytes, Encoding::Windows1252),
         ] {
-            let (_, saved) = round_trip(bytes);
+            let (loaded, saved) = round_trip(bytes);
+            assert_eq!(loaded.encoding, encoding, "{bytes:?}");
+            assert_eq!(loaded.read_only, None, "{bytes:?}");
             assert_eq!(saved, bytes, "{bytes:?}");
         }
         let (loaded, _) = round_trip(b"\xEF\xBB\xBFa\r\nb");
-        assert_eq!((loaded.eol, loaded.bom), (LineEnding::Crlf, true));
+        assert_eq!(loaded.eol, LineEnding::Crlf);
+        let (loaded, _) = round_trip(b"\xFE\xFF\0c\0a\0f\0\xE9\xD8\x3D\xDE\x00");
+        assert_eq!(loaded.text, "café😀");
+        let (loaded, _) = round_trip(b"caf\xE9 \x80\n");
+        assert_eq!(loaded.text, "café €\n");
+    }
+
+    #[test]
+    fn saving_converts_and_stops_at_a_char_the_encoding_lacks() {
+        let rope = Rope::from_str("é€\n");
+        let le = encode(&rope, LineEnding::Crlf, Encoding::Utf16Le).unwrap();
+        assert_eq!(le, b"\xFF\xFE\xE9\0\xAC\x20\r\0\n\0");
+        let ansi = encode(&rope, LineEnding::Lf, Encoding::Windows1252).unwrap();
+        assert_eq!(ansi, b"\xE9\x80\n");
+        let arrow = Rope::from_str("a → b");
+        assert_eq!(
+            encode(&arrow, LineEnding::Lf, Encoding::Windows1252),
+            Err('→')
+        );
     }
 
     #[test]
@@ -316,22 +432,32 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_opens_read_only() {
-        let loaded = decode(PathBuf::from("/x"), b"caf\xE9\n".to_vec());
-        assert!(loaded.read_only.is_some());
-        assert_eq!(loaded.text, "caf\u{FFFD}\n");
+    fn binary_and_broken_files_open_read_only() {
+        let read_only = |bytes: &[u8]| decode(PathBuf::from("/x"), bytes.to_vec()).read_only;
         assert!(
-            decode(PathBuf::from("/x"), "café".into())
-                .read_only
-                .is_none()
+            read_only(b"ELF\0\x01\xFF").is_some(),
+            "NUL bytes, not UTF-8: binary"
         );
+        assert!(
+            read_only(b"\xEF\xBB\xBFcaf\xE9").is_some(),
+            "a UTF-8 BOM, then not UTF-8"
+        );
+        assert!(
+            read_only(b"\xFF\xFEa\0b").is_some(),
+            "UTF-16 of an odd length"
+        );
+        assert!(
+            read_only(b"\xFF\xFE\x00\xD8").is_some(),
+            "a lone UTF-16 surrogate"
+        );
+        assert!(read_only("café".as_bytes()).is_none());
     }
 
     #[test]
     fn crlf_split_across_rope_chunks_is_encoded_once() {
         // Long enough for ropey to split it into several chunks.
         let text = "line\n".repeat(10_000);
-        let saved = encode(&Rope::from_str(&text), LineEnding::Crlf, false);
+        let saved = encode(&Rope::from_str(&text), LineEnding::Crlf, Encoding::Utf8).unwrap();
         assert_eq!(saved, "line\r\n".repeat(10_000).as_bytes());
     }
 }

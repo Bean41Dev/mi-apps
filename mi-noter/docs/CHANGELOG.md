@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.10.0 (2026-12-18)
+
 ### Added
 
 - Find bar: Copy matches copies every match, one per line; Copy lines copies each line that

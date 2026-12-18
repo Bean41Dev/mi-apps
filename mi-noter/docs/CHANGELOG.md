@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.9.0 (2026-12-18)
+
 ### Added
 
 - Code folding: click the ⌄ next to a line number to hide the indented lines below it (code,

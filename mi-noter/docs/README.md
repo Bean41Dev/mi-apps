@@ -109,8 +109,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
 - **Status bar**: Ln/Col of the main caret with the total lines (`Ln 12/340, Col 5`; a click
   opens Go to line), how many carets when there are several,
   selection length (and lines), zoom, Read-only, line endings (LF,
-  CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, the language, and a spinner while files are
-  being read.
+  CRLF, or "Mixed → CRLF"; a click opens a menu upwards to save with LF or CRLF from now on,
+  which makes the file unsaved), UTF-8 / UTF-8 BOM, the language, and a spinner while files
+  are being read.
 - **Open Recent** (File menu): the last files opened or saved (20 by default, 0–50 in
   Settings), newest first, home folder shown as `~`, and Clear Recent. Files opened from Find
   in Files results aren't added (saving one does add it). A file that's gone since shows the

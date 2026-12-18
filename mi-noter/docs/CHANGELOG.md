@@ -13,6 +13,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Changed
 
 - The pointer is an arrow over the status bar, not a text cursor.
+- Click the line endings in the status bar (LF, CRLF) to change them: saving then writes
+  the chosen ones on every line.
 
 ## 0.8.0 (2026-12-18)
 

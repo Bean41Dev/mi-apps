@@ -21,7 +21,7 @@ use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
 use mi_kit::widgets::{self, icon};
 
-use doc::{Doc, Selection};
+use doc::{Doc, LineEnding, Selection};
 use files::{Done, Jobs, Pick};
 use find::{Action, FindBar};
 use settings::{FONT_SIZES, Settings, TAB_WIDTHS};
@@ -146,6 +146,8 @@ enum Command {
     Tail,
     /// Turn View > Word Wrap on or off, for all tabs.
     WordWrap,
+    /// Save with these line endings from now on.
+    LineEndings(LineEnding),
     /// Fold one level more, from the deepest blocks.
     FoldLevel,
     /// Open one level, from the outermost folds.
@@ -974,6 +976,7 @@ impl App {
                 // Keep the cursor in view: the lines above it change height.
                 self.tab_mut().view.reveal();
             }
+            Command::LineEndings(eol) => eol.apply(&mut self.tab_mut().doc),
             Command::FoldLevel | Command::UnfoldLevel | Command::FoldAll | Command::UnfoldAll => {
                 let tab_width = self.settings.tab_width;
                 let tab = &mut self.tabs[self.active];
@@ -1178,10 +1181,11 @@ impl App {
         background.double_clicked()
     }
 
-    /// The status bar; true when Ln/Col was clicked (for Go to line).
-    fn status_bar(&self, ui: &mut egui::Ui) -> bool {
+    /// The status bar; a click on Ln/Col asks for Go to line, the line-endings menu for
+    /// other line endings.
+    fn status_bar(&self, ui: &mut egui::Ui) -> Option<Command> {
         let doc = &self.tab().doc;
-        let mut go_to_line = false;
+        let mut command = None;
         // Plain labels: an arrow over them, not a text cursor.
         ui.style_mut().interaction.selectable_labels = false;
         ui.horizontal(|ui| {
@@ -1189,10 +1193,13 @@ impl App {
             let lines = doc.rope.len_lines();
             let position = egui::Button::new(format!("Ln {line}/{lines}, Col {col}"))
                 .frame_when_inactive(false);
-            go_to_line = ui
+            if ui
                 .add(position)
                 .on_hover_text("Go to line (Ctrl+G)")
-                .clicked();
+                .clicked()
+            {
+                command = Some(Command::GoToLine);
+            }
             if !doc.others.is_empty() {
                 ui.separator();
                 ui.label(format!("{} carets", doc.others.len() + 1));
@@ -1218,15 +1225,32 @@ impl App {
                 ui.separator();
                 ui.label(if doc.bom { "UTF-8 BOM" } else { "UTF-8" });
                 ui.separator();
-                if doc.mixed_eol {
-                    ui.label(format!("Mixed → {}", doc.eol.label()))
-                        .on_hover_text(format!(
-                            "The file mixes line endings; saving writes {} everywhere.",
-                            doc.eol.label()
-                        ));
+                let (text, hint) = if doc.mixed_eol {
+                    let hint = format!(
+                        "The file mixes line endings; saving writes {} everywhere.",
+                        doc.eol.label()
+                    );
+                    (format!("Mixed → {}", doc.eol.label()), hint)
                 } else {
-                    ui.label(doc.eol.label());
-                }
+                    let hint = "Line endings: click to change".to_owned();
+                    (doc.eol.label().to_owned(), hint)
+                };
+                let button = egui::Button::new(text).frame_when_inactive(false);
+                let response = ui
+                    .add_enabled(doc.read_only.is_none(), button)
+                    .on_hover_text(hint);
+                // Opens upwards, right-aligned: the status bar is at the window's bottom.
+                egui::Popup::menu(&response)
+                    .align(egui::RectAlign::TOP_END)
+                    .show(|ui| {
+                        for eol in [LineEnding::Lf, LineEnding::Crlf] {
+                            let label = format!("{} ({})", eol.label(), eol.systems());
+                            let current = doc.eol == eol && !doc.mixed_eol;
+                            if ui.add(egui::Button::selectable(current, label)).clicked() {
+                                command = Some(Command::LineEndings(eol));
+                            }
+                        }
+                    });
                 if (self.zoom - 1.0).abs() > 0.01 {
                     ui.separator();
                     ui.label(format!("{:.0}%", self.zoom * 100.0));
@@ -1237,7 +1261,7 @@ impl App {
                 }
             });
         });
-        go_to_line
+        command
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
@@ -1504,12 +1528,12 @@ impl eframe::App for App {
         {
             self.run(&ctx, Command::New);
         }
-        if egui::Panel::bottom("status")
+        if let Some(command) = egui::Panel::bottom("status")
             .show(ui, |ui| self.status_bar(ui))
             .inner
             && !modal
         {
-            self.run(&ctx, Command::GoToLine);
+            self.run(&ctx, command);
         }
         if self.find_in_files.open {
             let action = egui::Panel::bottom("find_in_files")
@@ -1944,6 +1968,34 @@ mod tests {
         // The status bar's first item, at the bottom left of the 1000×680 window.
         frames.click(&mut app, egui::pos2(40.0, 668.0));
         assert!(app.goto.is_some());
+    }
+
+    #[test]
+    fn new_line_endings_make_the_file_unsaved_until_saved_with_them() {
+        let (ctx, mut app) = app();
+        let dir = std::env::temp_dir().join(format!("mi-noter-eol-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "one\r\ntwo\n").unwrap();
+        app.open_path(path.clone());
+        wait_for_loads(&mut app);
+        let doc = &app.tab().doc;
+        assert!(doc.mixed_eol && !doc.is_dirty());
+
+        app.run(&ctx, Command::LineEndings(LineEnding::Lf));
+        let doc = &app.tab().doc;
+        assert!(doc.eol == LineEnding::Lf && !doc.mixed_eol);
+        assert!(doc.is_dirty(), "unsaved: the file still has the old ones");
+        app.run(&ctx, Command::Save);
+        wait_until(&mut app, |app| !app.tab().doc.is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+
+        app.run(&ctx, Command::LineEndings(LineEnding::Lf));
+        assert!(
+            !app.tab().doc.is_dirty(),
+            "the same ones again change nothing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

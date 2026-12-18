@@ -21,6 +21,23 @@ impl LineEnding {
             Self::Crlf => "CRLF",
         }
     }
+
+    /// Where it's used.
+    pub fn systems(self) -> &'static str {
+        match self {
+            Self::Lf => "Linux, macOS",
+            Self::Crlf => "Windows",
+        }
+    }
+
+    /// From now on, saving writes `self` at the end of every line. Unsaved until then.
+    pub fn apply(self, doc: &mut Doc) {
+        if doc.eol != self || doc.mixed_eol {
+            doc.eol = self;
+            doc.mixed_eol = false;
+            doc.mark_unsaved();
+        }
+    }
 }
 
 /// A selection in char indices; `head` is where the cursor is, `anchor` where the selection

@@ -16,9 +16,31 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [x] Recent files
 - [ ] Other encodings (Latin-1, UTF-16)
 
+## Bugs
+
+- [ ] Zoom past its limit: the font size stops at 6–72 pt, but the zoom factor keeps growing
+      (or shrinking), so after scrolling past the limit you have to scroll back just as far
+      before zoom reacts again. Stop the factor at the limits.
+- [ ] Find in Files results: a match far right in a long line can end up out of view; shift
+      the shown part of the line so the match is visible.
+
+## Next (notes of 2026-12-18)
+
+- [ ] Code folding: collapse blocks of code and JSON.
+- [ ] Find in Files: collapse the results per file.
+- [ ] Find bar: buttons to copy the matches, and to copy the lines with a match; maybe the
+      same for Find in Files results.
+- [ ] Status bar: total lines next to the line (`Ln 12/340, Col 5`); clicking it opens Go to
+      line.
+- [ ] Tools > Generate hashes of text: MD5, SHA-1, SHA-256, SHA-512, CRC32. Of the selection,
+      the document or files: to decide.
+- [ ] Compare files.
+- [ ] Highlight all other copies of the selected text faintly (after a double-click or any
+      other selection).
+
 ## Phase 3 (pick from)
 
-Bookmarks, highlight all copies of the selected word, brace matching, document map, compare,
-macros. Multiple carets: Alt+Shift+drag block selection, Ctrl+D for the next occurrence.
+Bookmarks, brace matching, document map, macros. Multiple carets: Alt+Shift+drag block
+selection, Ctrl+D for the next occurrence.
 
 Done: multiple carets (Ctrl+click, Ctrl+Shift+click for a column).

@@ -27,3 +27,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 raw-window-handle = "0.6"
 rustix = { workspace = true, features = ["event", "process"] }
+egui_plot = "0.39"
+csv = "1"
+png = "0.18"
+serde_json = { version = "1", features = ["preserve_order"] }

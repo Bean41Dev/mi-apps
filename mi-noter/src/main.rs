@@ -4,6 +4,7 @@ mod files;
 mod find;
 mod highlight;
 mod instance;
+mod plot;
 mod portal;
 mod recent;
 mod search;
@@ -148,6 +149,8 @@ enum Command {
     WordWrap,
     /// Turn View > Show Whitespace on or off, for all tabs.
     Whitespace,
+    /// Tools > Plot Data: chart the active tab's data.
+    Plot,
     /// Save with these line endings from now on.
     LineEndings(LineEnding),
     /// Save in this encoding from now on.
@@ -213,6 +216,8 @@ struct Tab {
     disk_notice: Option<DiskNotice>,
     /// Following the end of the file as it grows, like `tail -f`.
     tail: bool,
+    /// A tab of charts instead of text; its document stays empty and read-only.
+    plot: Option<plot::PlotTab>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -230,6 +235,9 @@ enum DiskAnswer {
 
 impl Tab {
     fn title(&self) -> String {
+        if let Some(plot) = &self.plot {
+            return plot.name.clone();
+        }
         match &self.doc.path {
             Some(path) => path.file_name().map_or_else(
                 || path.display().to_string(),
@@ -487,6 +495,10 @@ struct App {
     /// Taking the files of later launches.
     instance: Option<instance::Server>,
     window_title: String,
+    /// The Plot Data dialog.
+    plot_dialog: Option<plot::Dialog>,
+    /// Plot tabs made so far, for their names.
+    plots: usize,
 }
 
 impl App {
@@ -532,6 +544,8 @@ impl App {
             wayland: None,
             instance: None,
             window_title: String::new(),
+            plot_dialog: None,
+            plots: 0,
         };
         app.add_tab(Doc::new(None), 0);
         // The files open when mi-noter last quit, then any from the command line ("Open with"):
@@ -618,10 +632,13 @@ impl App {
             busy: false,
             disk_notice: None,
             tail: false,
+            plot: None,
         };
         self.next_id += 1;
         match self.tabs.get(self.active) {
-            Some(t) if t.doc.is_pristine() && !t.busy && tab.doc.path.is_some() => {
+            Some(t)
+                if t.doc.is_pristine() && !t.busy && t.plot.is_none() && tab.doc.path.is_some() =>
+            {
                 self.tabs[self.active] = tab;
             }
             _ => {
@@ -683,6 +700,36 @@ impl App {
                 self.jobs.pick(Pick::SaveAs(id), folder, tab.title());
             }
         }
+    }
+
+    /// Adds `chart` to the plot tab `target`, or to a new one (plot1, plot2…).
+    fn add_chart(&mut self, chart: plot::Chart, target: Option<u64>) {
+        if let Some(i) = target.and_then(|id| self.index(id))
+            && let Some(plot) = &mut self.tabs[i].plot
+        {
+            plot.charts.push(chart);
+            self.active = i;
+            return;
+        }
+        self.plots += 1;
+        let mut doc = Doc::new(None);
+        doc.read_only = Some("A plot".into());
+        self.tabs.push(Tab {
+            id: self.next_id,
+            doc,
+            view: editor::View::default(),
+            untitled: 0,
+            busy: false,
+            disk_notice: None,
+            tail: false,
+            plot: Some(plot::PlotTab {
+                name: format!("plot{}", self.plots),
+                charts: vec![chart],
+                area: egui::Rect::NOTHING,
+            }),
+        });
+        self.next_id += 1;
+        self.active = self.tabs.len() - 1;
     }
 
     fn close(&mut self, id: u64) {
@@ -899,6 +946,12 @@ impl App {
                         }
                     }
                 }
+                Done::Exported { path, result } => {
+                    if let Err(e) = result {
+                        self.errors
+                            .push_back(format!("Couldn't save {}:\n{e}", path.display()));
+                    }
+                }
                 Done::Picked { pick, result } => self.picked(pick, result),
             }
         }
@@ -923,7 +976,16 @@ impl App {
                     self.find_in_files.folder = folder.display().to_string();
                 }
             }
-            (Pick::Open | Pick::Folder, Ok(None)) => {}
+            (Pick::Png(id), Ok(Some(paths))) => {
+                if let (Some(i), Some(path)) = (self.index(id), paths.into_iter().next())
+                    && let Some(plot) = &self.tabs[i].plot
+                {
+                    // The picture is taken of the next frame: show the plot in it.
+                    self.active = i;
+                    self.jobs.save_png(path, plot.area);
+                }
+            }
+            (Pick::Open | Pick::Folder | Pick::Png(_), Ok(None)) => {}
             (Pick::SaveAs(_), Ok(None)) => self.stop_closing(),
             (pick, Err(_)) => {
                 let suggestion = match pick {
@@ -937,6 +999,10 @@ impl App {
                                 .unwrap_or_default()
                                 .join(tab.title())
                         })
+                    }),
+                    Pick::Png(id) => self.index(id).map(|i| {
+                        let name = format!("{}.png", self.tabs[i].title());
+                        files::dialog_folder(None).unwrap_or_default().join(name)
                     }),
                 };
                 let text = suggestion
@@ -993,6 +1059,21 @@ impl App {
             Command::FindNext => self.pending_step = Some(true),
             Command::FindPrevious => self.pending_step = Some(false),
             Command::GoToLine => self.goto = Some(String::new()),
+            Command::Plot => {
+                let tab = self.tab();
+                if tab.plot.is_none() {
+                    // A selection of several lines plots only that (a table has two rows or
+                    // more), so a leftover find match doesn't hide the file's data.
+                    // shortcut: read on the UI thread, tens of ms for a few MB; move it to a
+                    // job if bigger files stall.
+                    let selected = tab.doc.selected_text();
+                    let text = match selected.contains('\n') {
+                        true => selected,
+                        false => tab.doc.rope.to_string(),
+                    };
+                    self.plot_dialog = Some(plot::Dialog::new(tab.title(), &text));
+                }
+            }
             Command::NextTab => self.active = (self.active + 1) % self.tabs.len(),
             Command::PreviousTab => {
                 self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
@@ -1056,6 +1137,7 @@ impl App {
             || self.goto.is_some()
             || self.path_box.is_some()
             || self.settings_open
+            || self.plot_dialog.is_some()
             || !self.errors.is_empty()
     }
 
@@ -1132,6 +1214,9 @@ impl App {
                     item(ui, "Expand All", "Alt+Shift+Down", Command::UnfoldAll);
                 });
             });
+            ui.menu_button("Tools", |ui| {
+                item(ui, "Plot Data…", "", Command::Plot);
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
                     self.settings_open = true;
@@ -1200,6 +1285,16 @@ impl App {
             );
             let (enabled, on) = (doc.path.is_some(), Some(tab.tail));
             button(ui, icon::QUEUE, "Tail file", enabled, on, Command::Tail);
+            ui.separator();
+            let enabled = tab.plot.is_none();
+            button(
+                ui,
+                icon::CHART_SCATTER,
+                "Plot data",
+                enabled,
+                None,
+                Command::Plot,
+            );
         });
         command
     }
@@ -1240,6 +1335,9 @@ impl App {
     /// The status bar; a click on Ln/Col asks for Go to line, the line-endings menu for
     /// other line endings.
     fn status_bar(&self, ui: &mut egui::Ui) -> Option<Command> {
+        if self.tab().plot.is_some() {
+            return None;
+        }
         let doc = &self.tab().doc;
         let mut command = None;
         // Plain labels: an arrow over them, not a text cursor.
@@ -1383,6 +1481,7 @@ impl App {
                         Pick::Open => "Open file",
                         Pick::SaveAs(_) => "Save as",
                         Pick::Folder => "Folder to search",
+                        Pick::Png(_) => "Save plot as PNG",
                     })
                     .strong(),
                 );
@@ -1433,6 +1532,21 @@ impl App {
                 if let Some(Some(line)) = done {
                     let tab = &mut self.tabs[self.active];
                     editor::go_to_line(&mut tab.doc, &mut tab.view, line.saturating_sub(1));
+                }
+            }
+            return;
+        }
+
+        if let Some(dialog) = &mut self.plot_dialog {
+            let plot_tabs: Vec<(u64, String)> = (self.tabs.iter())
+                .filter_map(|t| Some((t.id, t.plot.as_ref()?.name.clone())))
+                .collect();
+            match dialog.show(ctx, &plot_tabs) {
+                None => {}
+                Some(plot::Answer::Cancel) => self.plot_dialog = None,
+                Some(plot::Answer::Plot(chart, target)) => {
+                    self.plot_dialog = None;
+                    self.add_chart(chart, target);
                 }
             }
             return;
@@ -1627,7 +1741,7 @@ impl eframe::App for App {
                 tab.view.reveal();
             }
         }
-        if self.find.open {
+        if self.find.open && tab.plot.is_none() {
             let action = egui::Panel::bottom("find")
                 .show(ui, |ui| self.find.ui(ui, &tab.doc, &matches))
                 .inner;
@@ -1664,9 +1778,16 @@ impl eframe::App for App {
                 highlight::Highlight::for_file(tab.doc.path.as_deref(), &tab.doc.rope);
         }
         let mut disk_answer = None;
+        let mut save_png = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
+                if let Some(plot) = &mut tab.plot {
+                    egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
+                        save_png = matches!(plot.show(ui, tab.id), plot::TabAction::SavePng);
+                    });
+                    return;
+                }
                 if let Some(reason) = &tab.doc.read_only {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {reason}"));
                 }
@@ -1683,8 +1804,13 @@ impl eframe::App for App {
                     &matches,
                 );
             });
+        if save_png {
+            let name = format!("{}.png", self.tab().title());
+            self.jobs
+                .pick(Pick::Png(self.tab().id), files::dialog_folder(None), name);
+        }
         // Typing goes to the editor unless something else (the find field) has the focus.
-        if !modal && ctx.memory(|m| m.focused().is_none()) {
+        if !modal && self.tab().plot.is_none() && ctx.memory(|m| m.focused().is_none()) {
             ctx.memory_mut(|m| m.request_focus(editor_id()));
         }
 
@@ -1761,6 +1887,41 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("didn't happen");
+    }
+
+    #[test]
+    fn plot_tabs_hold_charts_and_stay_out_of_file_work() {
+        let (ctx, mut app) = app();
+        app.tab_mut().doc.rope = ropey::Rope::from_str("[1, 4, 9]");
+        app.run(&ctx, Command::Plot);
+        let chart = app.plot_dialog.take().expect("the dialog").chart();
+        assert_eq!(chart.series[0].data, [[0.0, 1.0], [1.0, 4.0], [2.0, 9.0]]);
+        app.add_chart(chart, None);
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        assert_eq!(app.tab().title(), "plot1");
+        let plot_id = app.tab().id;
+
+        app.run(&ctx, Command::Plot);
+        assert!(app.plot_dialog.is_none(), "no data to plot in a plot tab");
+        app.run(&ctx, Command::Save);
+        assert!(
+            !app.tab().busy,
+            "Ctrl+S doesn't save a plot tab as an empty file"
+        );
+
+        // Another chart into the same tab.
+        app.active = 0;
+        app.run(&ctx, Command::Plot);
+        let chart = app.plot_dialog.take().unwrap().chart();
+        app.add_chart(chart, Some(plot_id));
+        assert_eq!((app.tabs.len(), app.tab().id), (2, plot_id));
+        assert_eq!(app.tab().plot.as_ref().unwrap().charts.len(), 2);
+
+        // A file opened from the plot tab gets its own tab, as from an edited one.
+        app.add_tab(Doc::new(Some(PathBuf::from("/tmp/a.json"))), 0);
+        assert_eq!(app.tabs.len(), 3);
+        assert!(app.tabs.iter().any(|t| t.id == plot_id));
+        assert!(app.session().paths.iter().all(|p| p.ends_with("a.json")));
     }
 
     #[test]

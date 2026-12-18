@@ -25,6 +25,8 @@ stays responsive while you edit them.
   results stream in grouped by file, and a click opens the file at the match.
 - **Go to line** (Ctrl+G), **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0), **word wrap**
   and **show whitespace** (spaces, tabs and line endings; View menu).
+- **Plot data** (Tools menu): chart JSON or CSV from a tab, with time axes and one line per
+  value of a column, in a plot tab you can save as PNG.
 - **Several carets**: Ctrl+click adds one, Ctrl+Shift+click puts one on each line down (or
   up) to the click; typing and deleting happen at all of them, Esc goes back to one.
 - **Keeps your files as they were**: LF or CRLF line endings, the encoding (UTF-8 with or

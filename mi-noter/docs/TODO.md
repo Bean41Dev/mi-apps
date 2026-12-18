@@ -37,6 +37,16 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [ ] Compare files.
 - [x] Highlight all other copies of the selected text faintly (after a double-click or any
       other selection).
+- [x] Plot data (v1): JSON / JSON lines / CSV, X / Y / Split by, lines and points, time axis,
+      several charts per plot tab, Save as PNG, Copy data as CSV.
+
+## Plot data: later
+
+- [ ] Bars and histograms.
+- [ ] Aggregates per time bucket (average, sum, count, min, max per minute / hour / day).
+- [ ] Refresh a plot tab from its source tab, and update it live while the source is tailed.
+- [ ] Save as SVG (sharp at any size, for documents).
+- [ ] Columns pulled out of log lines with a regex (named groups become columns).
 
 ## Phase 3 (pick from)
 

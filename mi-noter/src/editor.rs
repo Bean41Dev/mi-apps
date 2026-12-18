@@ -1690,7 +1690,7 @@ mod tests {
             [3, 7],
             "then the long word in pieces"
         );
-        assert_eq!(breaks("abcd", 4), [], "exactly full: one row");
+        assert_eq!(breaks("abcd", 4), [0usize; 0], "exactly full: one row");
         assert_eq!(
             rows_of(rope("\tab\n").line(0), 4, 4),
             2,

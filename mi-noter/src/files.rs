@@ -24,6 +24,8 @@ pub enum Pick {
     SaveAs(u64),
     /// The folder for Find in Files.
     Folder,
+    /// Save the plot tab with this id as a PNG picture.
+    Png(u64),
 }
 
 /// What a file on disk looks like, to notice when another program changes it: a new
@@ -82,6 +84,11 @@ pub enum Done {
     },
     /// A watched file changed on disk (None: it's gone).
     OnDisk { path: PathBuf, stamp: Option<Stamp> },
+    /// A plot saved as a picture.
+    Exported {
+        path: PathBuf,
+        result: io::Result<()>,
+    },
     Picked {
         pick: Pick,
         /// Err: no portal, so ask for a path in the app instead.
@@ -194,10 +201,48 @@ impl Jobs {
                 }
                 Pick::Folder => portal::pick_folder("Find in Files: Folder", folder)
                     .map(|path| path.map(|p| vec![p])),
+                Pick::Png(_) => portal::save_file("Save Plot as PNG", folder, &name)
+                    .map(|path| path.map(|p| vec![p])),
             };
             Done::Picked { pick, result }
         });
     }
+
+    /// Saves the part `rect` (in points) of the next frame drawn as a PNG picture.
+    pub fn save_png(&self, path: PathBuf, rect: egui::Rect) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let ppp = self.ctx.pixels_per_point();
+        let callback = egui::ScreenshotCallback::new(move |image: Arc<egui::ColorImage>| {
+            thread::spawn(move || {
+                let (w, h) = (image.width(), image.height());
+                let whole = egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w as f32, h as f32) / ppp,
+                );
+                let image = image.region(&rect.intersect(whole), Some(ppp));
+                let result =
+                    png_bytes(&image).and_then(|bytes| mi_kit::fs::write_atomic(&path, &bytes));
+                let _ = tx.send(Done::Exported { path, result });
+                ctx.request_repaint();
+            });
+        });
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+    }
+}
+
+fn png_bytes(image: &egui::ColorImage) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let (w, h) = (image.width(), image.height());
+    let mut encoder = png::Encoder::new(&mut out, w as u32, h as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(io::Error::other)?;
+    writer
+        .write_image_data(image.as_raw())
+        .map_err(io::Error::other)?;
+    writer.finish().map_err(io::Error::other)?;
+    Ok(out)
 }
 
 /// Looks at the watched files every `WATCH_EVERY` and reports the ones that look different

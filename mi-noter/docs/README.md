@@ -120,6 +120,22 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     itself at 100,000 matches.
   - Clicking a line opens the file (or switches to its tab) and selects the match.
 - **Go to line** (Ctrl+G).
+- **Plot data** (Tools > Plot Data… or the chart button at the end of the toolbar):
+  - Reads the tab's text, or a selection of several lines (a single-line selection, like a
+    find match, is ignored): JSON (arrays of objects, objects whose values are all objects
+    with the key as a column, arrays of numbers or of arrays, found at any depth), JSON
+    lines, or CSV/TSV with a header row (`,` `;` or tab, whichever the header has most of).
+    Nested values become columns named by their path (`dimensions.0.value`).
+  - Columns are numbers, times or text. Times are ISO 8601 text, or seconds or milliseconds
+    since 1970 in a column named like a time (`timestamp`, `created_at`, `ts`).
+  - The dialog picks the table (biggest first), X (a time column if there is one, else the
+    row number), Y (one or more number columns), Split by (a text column: one series per
+    value, e.g. per metric name), lines or points, and a new plot tab or an existing one.
+  - Plot tabs (`plot1`, `plot2`…) stack their charts; time charts in a tab zoom and pan
+    together, with round times on the axis (UTC). Hovering shows the nearest point; clicking
+    a legend entry hides that series. "Save as PNG…" captures the charts as drawn;
+    "Copy data as CSV" copies chart, series, x, y. The data is copied when plotting, so
+    editing the file doesn't change the chart. Plot tabs aren't saved or restored.
 - **Status bar**: Ln/Col of the main caret with the total lines (`Ln 12/340, Col 5`; a click
   opens Go to line), how many carets when there are several,
   selection length (and lines), zoom, Read-only, line endings (LF,
@@ -212,6 +228,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
 | `session.rs` | `Session`: the files open at quit and the active one, read at start and written on exit |
+| `plot.rs` | Plot Data: JSON / JSON lines / CSV into `Table`s with column kinds, ISO times, the dialog (`Dialog` → `Chart`), plot tabs (`PlotTab`, drawn with [`egui_plot`](https://docs.rs/egui_plot)) and the time axis grid |
 | `settings.rs` | `Settings`: load, parse, save |
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
@@ -314,3 +331,6 @@ Also:
   window's edge.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
   it doesn't read `.gitignore` (it only skips hidden folders).
+- Plot data: times show in UTC; the data is read on the UI thread (tens of ms for a few MB);
+  records holding long arrays make very wide tables; Save as PNG captures what's on screen
+  (scrolled-away charts aren't in it).

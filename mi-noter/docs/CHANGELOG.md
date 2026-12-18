@@ -11,6 +11,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Changed
 
 - Scroll bars keep their full size instead of staying thin until you point at them.
+- The status bar shows the total number of lines (`Ln 12/340, Col 5`); clicking it opens Go
+  to line.
 
 ### Fixed
 

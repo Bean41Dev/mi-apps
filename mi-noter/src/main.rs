@@ -1139,11 +1139,19 @@ impl App {
         background.double_clicked()
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    /// The status bar; true when Ln/Col was clicked (for Go to line).
+    fn status_bar(&self, ui: &mut egui::Ui) -> bool {
         let doc = &self.tab().doc;
+        let mut go_to_line = false;
         ui.horizontal(|ui| {
             let (line, col) = editor::line_col(doc);
-            ui.label(format!("Ln {line}, Col {col}"));
+            let lines = doc.rope.len_lines();
+            let position = egui::Button::new(format!("Ln {line}/{lines}, Col {col}"))
+                .frame_when_inactive(false);
+            go_to_line = ui
+                .add(position)
+                .on_hover_text("Go to line (Ctrl+G)")
+                .clicked();
             if !doc.others.is_empty() {
                 ui.separator();
                 ui.label(format!("{} carets", doc.others.len() + 1));
@@ -1188,6 +1196,7 @@ impl App {
                 }
             });
         });
+        go_to_line
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
@@ -1454,7 +1463,13 @@ impl eframe::App for App {
         {
             self.run(&ctx, Command::New);
         }
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if egui::Panel::bottom("status")
+            .show(ui, |ui| self.status_bar(ui))
+            .inner
+            && !modal
+        {
+            self.run(&ctx, Command::GoToLine);
+        }
         if self.find_in_files.open {
             let action = egui::Panel::bottom("find_in_files")
                 .resizable(true)
@@ -1875,6 +1890,17 @@ mod tests {
         assert_eq!(app.font_size(), MIN_FONT);
         app.run(&ctx, Command::ZoomIn);
         assert!(app.font_size() > MIN_FONT);
+    }
+
+    #[test]
+    fn clicking_the_line_and_column_opens_go_to_line() {
+        let (ctx, mut app) = app();
+        let mut frames = Frames { ctx, time: 0.0 };
+        frames.run(&mut app, vec![]);
+        frames.run(&mut app, vec![]);
+        // The status bar's first item, at the bottom left of the 1000×680 window.
+        frames.click(&mut app, egui::pos2(40.0, 668.0));
+        assert!(app.goto.is_some());
     }
 
     #[test]

@@ -94,7 +94,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     itself at 100,000 matches.
   - Clicking a line opens the file (or switches to its tab) and selects the match.
 - **Go to line** (Ctrl+G).
-- **Status bar**: Ln/Col (of the main caret), how many carets when there are several,
+- **Status bar**: Ln/Col of the main caret with the total lines (`Ln 12/340, Col 5`; a click
+  opens Go to line), how many carets when there are several,
   selection length (and lines), zoom, Read-only, line endings (LF,
   CRLF, or "Mixed → CRLF"), UTF-8 / UTF-8 BOM, the language, and a spinner while files are
   being read.

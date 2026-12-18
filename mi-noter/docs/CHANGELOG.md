@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.9.1 (2026-12-18)
+
 ### Changed
 
 - Collapse and expand also have Alt+Shift+arrows, which work on GNOME (it keeps

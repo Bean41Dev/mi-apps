@@ -12,7 +12,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 - The window opens at the size it had when you quit, maximized if it was (and on X11 at the
   same place).
 - Quitting no longer asks about unsaved changes: they're kept, with untitled tabs, and come
-  back at the next start. On a file, Ctrl+Z goes back to what's on disk.
+  back at the next start. On a file, Ctrl+Z goes back to what's on disk. They're kept 5
+  seconds after you stop typing too, so a crash loses at most those seconds.
 
 ## 0.13.0 (2026-12-18)
 

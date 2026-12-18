@@ -10,7 +10,8 @@ stays responsive while you edit them.
   file. Drop files anywhere on the window to open them.
 - **Picks up where you left off**: quitting doesn't ask about unsaved work. Your tabs come
   back the next time you start mi-noter, unsaved changes and untitled tabs included (Ctrl+Z
-  on a file goes back to what's on disk).
+  on a file goes back to what's on disk). Unsaved work is kept a few seconds after you stop
+  typing, so even a crash loses next to nothing.
 - **One window**: `mi-noter file.txt` (or "Open with") opens the file as a new tab in the
   running mi-noter, and leaves your terminal free right away.
 - **Files changed by other programs** reload by themselves; if you have unsaved changes,

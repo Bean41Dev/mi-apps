@@ -16,6 +16,7 @@ use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use mi_kit::theme::{self, ThemeChoice};
@@ -86,6 +87,7 @@ fn main() -> eframe::Result {
                 paths,
             );
             app.window = window;
+            app.keep_paths = session::keep_paths();
             app.wayland = wayland::start(cc, app.jobs.sender());
             app.instance = listener.map(|(listener, socket)| {
                 instance::serve(listener, socket, app.jobs.sender(), cc.egui_ctx.clone())
@@ -227,7 +229,28 @@ struct Tab {
     tail: bool,
     /// A tab of charts instead of text; its document stays empty and read-only.
     plot: Option<plot::PlotTab>,
+    /// The backup of its unsaved text, once written.
+    kept: Option<Kept>,
 }
+
+/// A backup and the text it holds.
+struct Kept {
+    file: PathBuf,
+    key: DocKey,
+}
+
+/// Changes with the text (every edit, undo and reload), the line ending and the encoding.
+type DocKey = (u64, LineEnding, Encoding);
+
+fn doc_key(doc: &Doc) -> DocKey {
+    (doc.version, doc.eol, doc.encoding)
+}
+
+/// The backups a snapshot writes, by tab id, to note on their tabs once it's done.
+type Written = Vec<(u64, Kept)>;
+
+/// Unsaved work is kept this many seconds after the last change (another change waits again).
+const KEEP_AFTER: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum DiskNotice {
@@ -535,6 +558,19 @@ struct App {
     plot_dialog: Option<plot::Dialog>,
     /// Plot tabs made so far, for their names.
     plots: usize,
+    /// Writes the backups of unsaved text and the session file.
+    keeper: session::Keeper,
+    /// Where they go; None keeps nothing (tests, or no home folder), and quitting asks.
+    keep_paths: Option<session::KeepPaths>,
+    /// What the session looked like at the last frame (`keep_key`), and when to write it.
+    keep_key: u64,
+    keep_due: Option<f64>,
+    /// The snapshot being written: its answer, and the backups to note once it's done.
+    keeping: Option<(Receiver<std::io::Result<()>>, Written)>,
+    /// The last snapshot failed (said once, until one works again).
+    keep_failed: bool,
+    /// Everything was kept when the window was asked to close.
+    quit_kept: bool,
 }
 
 impl App {
@@ -551,6 +587,7 @@ impl App {
             active: 0,
             next_id: 1,
             untitled: 0,
+            keeper: session::Keeper::new(ctx.clone()),
             jobs: Jobs::new(ctx),
             settings,
             settings_open: false,
@@ -583,6 +620,12 @@ impl App {
             window: session::Window::default(),
             plot_dialog: None,
             plots: 0,
+            keep_paths: None,
+            keep_key: 0,
+            keep_due: None,
+            keeping: None,
+            keep_failed: false,
+            quit_kept: false,
         };
         app.add_tab(Doc::new(None), 0);
         // The files open when mi-noter last quit, then any from the command line ("Open with"):
@@ -619,7 +662,12 @@ impl App {
                     let mut doc = Doc::new(None);
                     match apply_backup(&mut doc, &backup) {
                         Ok(()) => {
+                            let key = doc_key(&doc);
                             self.add_tab(doc, 0);
+                            self.tab_mut().kept = Some(Kept {
+                                file: backup.file,
+                                key,
+                            });
                             if active {
                                 self.restore_active = Some(self.tab().id);
                             }
@@ -665,24 +713,38 @@ impl App {
         session
     }
 
-    /// The tabs for the next start, unsaved ones included: their text is written to `dir`
-    /// first. Empty untitled tabs and plot tabs are left out.
-    fn back_up(&self, dir: &std::path::Path) -> std::io::Result<session::Session> {
-        let mut session = session::Session::default();
+    /// The tabs for the next start, unsaved ones included, and the backups to write for them:
+    /// only of the tabs that changed since their last one (with the backups to note once
+    /// written). Empty untitled tabs and plot tabs are left out.
+    fn snapshot(&self, paths: &session::KeepPaths) -> (session::Snapshot, Written) {
+        let (mut session, mut writes, mut kept) =
+            (session::Session::default(), Vec::new(), Vec::new());
         for (i, tab) in self.tabs.iter().enumerate() {
             let doc = &tab.doc;
-            let backup = match doc.is_dirty() {
-                true => Some(session::Backup {
-                    file: session::write_backup(
-                        dir,
-                        &format!("{}-{}", std::process::id(), tab.id),
-                        &doc.rope,
-                    )?,
+            let backup = doc.is_dirty().then(|| {
+                let key = doc_key(doc);
+                let file = match &tab.kept {
+                    Some(k) if k.key == key => k.file.clone(),
+                    _ => {
+                        let name = format!("{}-{}", std::process::id(), tab.id);
+                        let file = paths.backups.join(name);
+                        writes.push((file.clone(), doc.rope.clone()));
+                        kept.push((
+                            tab.id,
+                            Kept {
+                                file: file.clone(),
+                                key,
+                            },
+                        ));
+                        file
+                    }
+                };
+                session::Backup {
+                    file,
                     eol: doc.eol,
                     encoding: doc.encoding,
-                }),
-                false => None,
-            };
+                }
+            });
             if doc.path.is_none() && backup.is_none() {
                 continue;
             }
@@ -694,18 +756,97 @@ impl App {
                 backup,
             });
         }
-        Ok(session)
+        let paths = paths.clone();
+        (
+            session::Snapshot {
+                paths,
+                writes,
+                session,
+            },
+            kept,
+        )
+    }
+
+    /// Changes whenever the session would: the tabs, their files, unsaved text and the active
+    /// tab.
+    fn keep_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.active.hash(&mut h);
+        for tab in &self.tabs {
+            let doc = &tab.doc;
+            (tab.id, &doc.path, doc.is_dirty(), doc_key(doc)).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Every frame: notes the backups of a finished snapshot, and writes the next one
+    /// `KEEP_AFTER` seconds after the last change, in the background.
+    // shortcut: a tab's whole text is written each time; for huge files, write only what
+    // changed if that turns out to be slow.
+    fn keep(&mut self, ctx: &egui::Context) {
+        let Some(paths) = &self.keep_paths else {
+            return;
+        };
+        if let Some((answer, _)) = &self.keeping
+            && let Ok(result) = answer.try_recv()
+            && let Some((_, kept)) = self.keeping.take()
+        {
+            match result {
+                Ok(()) => {
+                    self.keep_failed = false;
+                    for (id, k) in kept {
+                        if let Some(i) = self.index(id) {
+                            self.tabs[i].kept = Some(k);
+                        }
+                    }
+                }
+                Err(e) if !self.keep_failed => {
+                    self.keep_failed = true;
+                    self.errors.push_back(format!(
+                        "Couldn't keep the unsaved changes for the next start:\n{e}"
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        let key = self.keep_key();
+        if key != self.keep_key {
+            self.keep_key = key;
+            self.keep_due = Some(now + KEEP_AFTER);
+        }
+        match self.keep_due {
+            Some(due) if now >= due && self.keeping.is_none() => {
+                self.keep_due = None;
+                let (snapshot, kept) = self.snapshot(paths);
+                self.keeping = Some((self.keeper.send(snapshot), kept));
+            }
+            // Still writing the last one: its answer repaints.
+            Some(due) if now >= due => {}
+            Some(due) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now)),
+            None => {}
+        }
     }
 
     /// A restored file has its tab: put back its unsaved text, and note if it was active.
     fn finish_restore(&mut self, restoring: &Restoring) {
-        if let Some(backup) = &restoring.backup
-            && let Err(e) = apply_backup(&mut self.tab_mut().doc, backup)
-        {
-            let name = restoring.path.display();
-            self.errors.push_back(format!(
-                "Couldn't bring back the unsaved changes of {name}:\n{e}"
-            ));
+        if let Some(backup) = &restoring.backup {
+            let tab = self.tab_mut();
+            match apply_backup(&mut tab.doc, backup) {
+                Ok(()) => {
+                    tab.kept = Some(Kept {
+                        file: backup.file.clone(),
+                        key: doc_key(&tab.doc),
+                    })
+                }
+                Err(e) => {
+                    let name = restoring.path.display();
+                    self.errors.push_back(format!(
+                        "Couldn't bring back the unsaved changes of {name}:\n{e}"
+                    ));
+                }
+            }
         }
         if restoring.active {
             self.restore_active = Some(self.tab().id);
@@ -758,6 +899,7 @@ impl App {
             busy: false,
             disk_notice: None,
             tail: false,
+            kept: None,
             plot: None,
         };
         self.next_id += 1;
@@ -843,6 +985,7 @@ impl App {
             busy: false,
             disk_notice: None,
             tail: false,
+            kept: None,
             plot: Some(plot::PlotTab {
                 name: format!("plot{}", self.plots),
                 charts: vec![chart],
@@ -1761,11 +1904,20 @@ impl eframe::App for App {
         if let Some(instance) = &self.instance {
             instance.stop();
         }
-        let session = self.quit_session.take().unwrap_or_else(|| self.session());
-        if session::save(&session)
-            && let Some(dir) = session::backup_dir()
+        // Quit the old way (asking about each unsaved tab): the files as they were when the
+        // quit started. Else the last snapshot was written when the window was asked to close.
+        if !self.quit_kept
+            && let Some(paths) = self.keep_paths.clone()
         {
-            session::remove_stale_backups(&dir, &session);
+            let session = self.quit_session.take().unwrap_or_else(|| self.session());
+            let writes = Vec::new();
+            let _ = (self.keeper)
+                .send(session::Snapshot {
+                    paths,
+                    writes,
+                    session,
+                })
+                .recv();
         }
         session::save_window(&self.window);
         self.updates.restart_on_exit(&self.reopen);
@@ -1779,26 +1931,35 @@ impl eframe::App for App {
             // written, or a save is still running, quitting asks about each unsaved tab.
             let unsaved = self.tabs.iter().any(|t| t.doc.is_dirty());
             let busy = self.tabs.iter().any(|t| t.busy);
-            let kept = match session::backup_dir() {
-                Some(dir) if !busy => self.back_up(&dir).map_err(|e| {
-                    self.errors.push_back(format!(
-                        "Couldn't keep the unsaved changes for the next start:\n{e}"
-                    ));
-                }),
-                _ => Err(()),
-            };
-            match kept {
-                Ok(session) => self.quit_session = Some(session),
-                Err(()) if unsaved || busy => {
-                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                    self.quitting = true;
-                    self.quit_session = Some(self.session());
-                    self.closing = self.tabs.iter().map(|t| t.id).collect();
+            // Usually nothing left to write but the session: the rest was kept along the way.
+            // Waits for any snapshot still being written, which goes first.
+            let kept = match &self.keep_paths {
+                Some(paths) if !busy => {
+                    let (snapshot, _) = self.snapshot(paths);
+                    match self.keeper.send(snapshot).recv() {
+                        Ok(Ok(())) => true,
+                        Ok(Err(e)) => {
+                            self.errors.push_back(format!(
+                                "Couldn't keep the unsaved changes for the next start:\n{e}"
+                            ));
+                            false
+                        }
+                        Err(_) => false,
+                    }
                 }
-                Err(()) => {}
+                _ => false,
+            };
+            if kept {
+                self.quit_kept = true;
+            } else if unsaved || busy {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.quitting = true;
+                self.quit_session = Some(self.session());
+                self.closing = self.tabs.iter().map(|t| t.id).collect();
             }
         }
         self.finished_jobs();
+        self.keep(&ctx);
         // Files dropped on the window, on X11 (on Wayland they come as `Done::Open`).
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -2215,13 +2376,35 @@ mod tests {
         let chart = app.plot_dialog.take().unwrap().chart();
         app.add_chart(chart, None);
         app.active = draft;
-        let session = app.back_up(&backups).unwrap();
+        let paths = session::KeepPaths {
+            session: dir.join("session"),
+            backups: backups.clone(),
+        };
+        let (snapshot, kept) = app.snapshot(&paths);
+        let session = snapshot.session.clone();
         assert_eq!(
             session.tabs.len(),
             3,
             "empty untitled and plot tabs aren't kept"
         );
         assert_eq!(session.active, Some(2));
+        assert_eq!(snapshot.writes.len(), 3);
+        session::write_snapshot(&snapshot).unwrap();
+        for (id, k) in kept {
+            let i = app.index(id).unwrap();
+            app.tabs[i].kept = Some(k);
+        }
+        assert!(
+            app.snapshot(&paths).0.writes.is_empty(),
+            "unchanged: nothing to write"
+        );
+        app.tabs[0].doc.replace(0..0, "!", EditKind::Typing);
+        assert_eq!(
+            app.snapshot(&paths).0.writes.len(),
+            1,
+            "only the changed tab"
+        );
+        app.tabs[0].doc.undo();
         std::fs::remove_file(&gone).unwrap();
 
         // The next start: no prompts were needed, nothing is lost.
@@ -2246,14 +2429,83 @@ mod tests {
         );
         assert!(!app.tab().doc.is_dirty());
 
-        session::remove_stale_backups(&backups, &session);
+        assert!(
+            app.snapshot(&paths).0.writes.is_empty(),
+            "restored tabs use their backups as they are"
+        );
         assert_eq!(
             std::fs::read_dir(&backups).unwrap().count(),
             3,
             "all in use"
         );
-        session::remove_stale_backups(&backups, &session::Session::default());
-        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
+        let empty = session::Snapshot {
+            paths,
+            writes: Vec::new(),
+            session: session::Session::default(),
+        };
+        session::write_snapshot(&empty).unwrap();
+        assert_eq!(
+            std::fs::read_dir(&backups).unwrap().count(),
+            0,
+            "unused ones go"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unsaved_work_is_kept_five_seconds_after_the_last_change() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-keep-{}", std::process::id()));
+        let (ctx, mut app) = app();
+        app.keep_paths = Some(session::KeepPaths {
+            session: dir.join("session"),
+            backups: dir.join("backup"),
+        });
+        let mut frames = Frames { ctx, time: 0.0 };
+        let backup = || std::fs::read_dir(dir.join("backup")).ok()?.flatten().next();
+        let backup_text = || std::fs::read_to_string(backup()?.path()).ok();
+        // Runs a frame `after` seconds later, and waits for the snapshot it may send.
+        let mut frame = |app: &mut App, after: f64| {
+            frames.time += after;
+            frames.run(app, vec![]);
+            for _ in 0..200 {
+                if app.keeping.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                frames.run(app, vec![]);
+            }
+        };
+        frame(&mut app, 0.0);
+
+        app.tab_mut().doc.replace(0..0, "a", EditKind::Typing);
+        frame(&mut app, 0.0);
+        frame(&mut app, 4.0);
+        assert!(!dir.join("session").exists(), "not before 5 s");
+        frame(&mut app, 1.1);
+        assert_eq!(backup_text().as_deref(), Some("a"));
+        assert!(app.tab().kept.is_some(), "noted once written");
+
+        app.tab_mut().doc.replace(1..1, "b", EditKind::Typing);
+        frame(&mut app, 0.0);
+        frame(&mut app, 3.0);
+        app.tab_mut().doc.replace(2..2, "c", EditKind::Typing);
+        frame(&mut app, 0.0);
+        frame(&mut app, 3.0);
+        assert_eq!(
+            backup_text().as_deref(),
+            Some("a"),
+            "the next change waits again"
+        );
+        frame(&mut app, 2.1);
+        assert_eq!(backup_text().as_deref(), Some("abc"));
+
+        let written = backup().unwrap().metadata().unwrap().modified().unwrap();
+        frame(&mut app, 30.0);
+        assert!(app.keep_due.is_none(), "nothing changed: nothing to write");
+        assert_eq!(
+            backup().unwrap().metadata().unwrap().modified().unwrap(),
+            written
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

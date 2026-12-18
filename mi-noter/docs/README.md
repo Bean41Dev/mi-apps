@@ -174,14 +174,21 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   restored one after another to keep their order; one that's gone since is skipped
   quietly; restored files don't reshuffle Open Recent. Plot tabs and empty untitled tabs
   aren't kept.
-  - Unsaved work, like Notepad++'s session snapshot: when the window is asked to close, the
-    text of every tab with unsaved changes is written to `$XDG_STATE_HOME/mi-noter/backup/`
-    (UTF-8 as the editor holds it, named `<pid>-<tab id>`) before the window may close. At
-    the next start an untitled tab gets its text back; a file is opened from disk and then
-    gets the backup's text as one edit, so it shows unsaved and Ctrl+Z returns to the file
-    on disk. Its line ending and encoding come back too. A file that's gone since comes back
-    under its name with the unsaved text. Backups no session uses are deleted on exit, once
-    the new session file is written, so a crash after a restore still finds them.
+  - Unsaved work, like Notepad++'s session snapshot, kept along the way: 5 seconds after
+    the last change (`KEEP_AFTER`; another change waits again), a snapshot is written in the
+    background: the text of each unsaved tab that changed since its last backup (a tab's
+    `kept` notes which `doc.version`, line ending and encoding its backup holds) to
+    `$XDG_STATE_HOME/mi-noter/backup/<pid>-<tab id>`, then the session file, then the
+    backups it no longer names are deleted. A change is noticed by hashing what the session
+    would hold (`keep_key`) each frame. One writer thread (`session::Keeper`) takes the
+    snapshots in turn, so a later one always lands last. A crash loses at most the last
+    5 seconds.
+  - Quitting sends a last snapshot (usually just the session file) and waits for it, then
+    the window closes without asking. At the next start an untitled tab gets its text back;
+    a file is opened from disk and then gets the backup's text as one edit, so it shows
+    unsaved and Ctrl+Z returns to the file on disk. Its line ending and encoding come back
+    too, and a restored tab uses its backup as it is (nothing is rewritten). A file that's
+    gone since comes back under its name with the unsaved text.
   - `$XDG_STATE_HOME/mi-noter/session` has one tab per line, `*` before the active one: a
     file is its path; a tab with unsaved text is `+`, line ending, encoding, backup path and
     file path (empty for untitled), tab-separated. Session files from before still load.
@@ -348,9 +355,10 @@ Also:
   it doesn't read `.gitignore` (it only skips hidden folders).
 - The window's position comes back on X11 only (Wayland doesn't let apps place windows), and
   as saved, so a window last on a monitor that's gone opens off screen there.
-- Unsaved work is only written when quitting, not along the way: a crash or power cut loses
-  it, as before. A file changed by another program while mi-noter was closed gets the
-  unsaved text on top without a warning (Ctrl+Z shows the new version on disk).
+- Unsaved work is kept 5 seconds after the last change, so a crash or power cut can lose
+  the last few seconds; a tab's whole text is written each time (slow for huge files). A
+  file changed by another program while mi-noter was closed gets the unsaved text on top
+  without a warning (Ctrl+Z shows the new version on disk).
 - Plot data: times show in UTC; the data is read on the UI thread (tens of ms for a few MB);
   records holding long arrays make very wide tables; Save as PNG captures what's on screen
   (scrolled-away charts aren't in it).

@@ -8,7 +8,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
+use eframe::egui;
 use ropey::Rope;
 
 use crate::doc::{Encoding, LineEnding};
@@ -38,24 +40,77 @@ pub struct Backup {
     pub encoding: Encoding,
 }
 
-/// Where the backups of unsaved text go.
-pub fn backup_dir() -> Option<PathBuf> {
-    state_path("backup")
+/// Where the session file and the backups go.
+#[derive(Clone, Debug)]
+pub struct KeepPaths {
+    pub session: PathBuf,
+    pub backups: PathBuf,
 }
 
-/// Writes `rope` to `dir/name`, returning its path.
-pub fn write_backup(dir: &Path, name: &str, rope: &Rope) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let file = dir.join(name);
-    let mut bytes = Vec::with_capacity(rope.len_bytes());
-    rope.chunks()
-        .for_each(|c| bytes.extend_from_slice(c.as_bytes()));
-    mi_kit::fs::write_atomic(&file, &bytes)?;
-    Ok(file)
+/// In `$XDG_STATE_HOME/mi-noter`.
+pub fn keep_paths() -> Option<KeepPaths> {
+    Some(KeepPaths {
+        session: state_path("session")?,
+        backups: state_path("backup")?,
+    })
+}
+
+/// What to write: the backups of the tabs that changed since their last one, and the session.
+pub struct Snapshot {
+    pub paths: KeepPaths,
+    pub writes: Vec<(PathBuf, Rope)>,
+    pub session: Session,
+}
+
+/// Writes snapshots one after another on a thread of its own, so a later one always lands
+/// last, and the UI never waits for the disk (except at quit, for the last one).
+pub struct Keeper {
+    tx: Sender<(Snapshot, Sender<io::Result<()>>)>,
+}
+
+impl Keeper {
+    /// Ends when the app (the sender) is gone.
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = channel::<(Snapshot, Sender<io::Result<()>>)>();
+        std::thread::spawn(move || {
+            for (snapshot, reply) in rx {
+                let _ = reply.send(write_snapshot(&snapshot));
+                ctx.request_repaint();
+            }
+        });
+        Self { tx }
+    }
+
+    /// The answer comes once this and the snapshots before it are written.
+    pub fn send(&self, snapshot: Snapshot) -> Receiver<io::Result<()>> {
+        let (reply, answer) = channel();
+        // The thread only ends with the app.
+        let _ = self.tx.send((snapshot, reply));
+        answer
+    }
+}
+
+/// The backups first, then the session file that names them, then the backups no longer
+/// named are deleted: whenever it stops, the session file names backups that exist.
+pub fn write_snapshot(snapshot: &Snapshot) -> io::Result<()> {
+    let paths = &snapshot.paths;
+    for (file, rope) in &snapshot.writes {
+        std::fs::create_dir_all(&paths.backups)?;
+        let mut bytes = Vec::with_capacity(rope.len_bytes());
+        rope.chunks()
+            .for_each(|c| bytes.extend_from_slice(c.as_bytes()));
+        mi_kit::fs::write_atomic(file, &bytes)?;
+    }
+    if let Some(dir) = paths.session.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    mi_kit::fs::write_atomic(&paths.session, &format(&snapshot.session))?;
+    remove_stale_backups(&paths.backups, &snapshot.session);
+    Ok(())
 }
 
 /// Deletes the backups in `dir` that `session` doesn't use. Best effort.
-pub fn remove_stale_backups(dir: &Path, session: &Session) {
+fn remove_stale_backups(dir: &Path, session: &Session) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -77,17 +132,6 @@ pub fn load() -> Session {
         .and_then(|f| std::fs::read(f).ok())
         .map(|bytes| parse(&bytes))
         .unwrap_or_default()
-}
-
-/// Called on exit, so it writes right away (not in the background). False if it couldn't.
-pub fn save(session: &Session) -> bool {
-    let Some(file) = state_path("session") else {
-        return false;
-    };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    mi_kit::fs::write_atomic(&file, &format(session)).is_ok()
 }
 
 fn parse(bytes: &[u8]) -> Session {

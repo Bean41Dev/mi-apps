@@ -40,9 +40,8 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [x] Plot data (v1): JSON / JSON lines / CSV, X / Y / Split by, lines and points, time axis,
       several charts per plot tab, Save as PNG, Copy data as CSV.
 - [x] Remember the window size, maximized state and (X11) position.
-- [x] Keep unsaved changes and untitled tabs at quit (backups), so quitting doesn't ask.
-- [ ] Also back up unsaved work every few seconds while editing, so a crash or power cut
-      doesn't lose it (with the session file written along).
+- [x] Keep unsaved changes and untitled tabs (backups 5 s after the last change, and at
+      quit), so quitting doesn't ask and a crash loses at most a few seconds.
 
 ## Plot data: later
 

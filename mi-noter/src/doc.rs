@@ -8,7 +8,7 @@ use ropey::Rope;
 
 use crate::files::Stamp;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LineEnding {
     Lf,
     Crlf,
@@ -41,7 +41,7 @@ impl LineEnding {
 }
 
 /// How the text is stored in the file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Encoding {
     Utf8,
     /// UTF-8 starting with a byte order mark.

@@ -528,6 +528,9 @@ impl FindInFiles {
         let body = egui::TextStyle::Body.resolve(ui.style());
         let (text_color, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         let match_bg = ui.visuals().warn_fg_color.gamma_multiply(0.3);
+        let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&mono, ' '));
+        // Columns for the line's text, after the line number ("    42  ").
+        let cols = ((ui.available_width() / char_w) as usize).saturating_sub(8);
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
             ui,
             row_h,
@@ -546,7 +549,7 @@ impl FindInFiles {
                         }
                         Some(h) => {
                             let hit = &file.hits[h];
-                            let job = hit_job(hit, &mono, text_color, weak, match_bg);
+                            let job = hit_job(hit, cols, &mono, text_color, weak, match_bg);
                             let label =
                                 egui::Label::new(job).truncate().sense(egui::Sense::click());
                             let response = ui.add(label);
@@ -566,9 +569,24 @@ impl FindInFiles {
     }
 }
 
-/// "  42  the line" with the matches highlighted.
+/// How many chars of `hit.text` to leave out at its start, so that the first match fits in
+/// `cols` columns: none if it fits already, else enough to show it with a third of the
+/// columns of the line before it.
+fn skip_to_match(hit: &Hit, cols: usize) -> usize {
+    let first = &hit.ranges[0];
+    let (start, end) = (first.start - hit.cut, first.end - hit.cut);
+    if end < cols {
+        0
+    } else {
+        start.saturating_sub(cols / 3)
+    }
+}
+
+/// "  42  the line" with the matches highlighted, shifted so the first match is within the
+/// `cols` columns the text gets; "…" marks a line shown from its middle.
 fn hit_job(
     hit: &Hit,
+    cols: usize,
     font: &egui::FontId,
     color: egui::Color32,
     weak: egui::Color32,
@@ -582,7 +600,11 @@ fn hit_job(
         egui::TextFormat::simple(font.clone(), weak),
     );
     let chars: Vec<char> = hit.text.chars().collect();
-    let mut at = 0;
+    let skip = skip_to_match(hit, cols);
+    if hit.cut + skip > 0 {
+        job.append("…", 0.0, egui::TextFormat::simple(font.clone(), weak));
+    }
+    let mut at = skip;
     for r in &hit.ranges {
         let (a, b) = (
             r.start.saturating_sub(hit.cut).min(chars.len()),
@@ -653,6 +675,17 @@ mod tests {
         assert_eq!(hit.ranges[0], 1000..1006, "the real column, for opening it");
         let shown = &hit.text[hit.ranges[0].start - hit.cut..];
         assert!(shown.starts_with("needle"));
+    }
+
+    #[test]
+    fn a_match_beyond_the_panels_width_is_shifted_into_view() {
+        let line = format!("{}needle", "a".repeat(200));
+        let hit = &find_lines(&re("needle"), line.as_bytes())[0];
+        assert_eq!(hit.cut, 0, "short enough to be kept whole");
+        assert_eq!(skip_to_match(hit, 300), 0, "fits: shown from the start");
+        let skip = skip_to_match(hit, 90);
+        assert_eq!(skip, 200 - 30, "a third of the width before the match");
+        assert!(206 - skip < 90, "the whole match is in view");
     }
 
     fn tree(name: &str) -> PathBuf {

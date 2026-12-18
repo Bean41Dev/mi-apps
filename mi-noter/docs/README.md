@@ -54,7 +54,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     its own line. Esc, a plain click, Select All, find, replace and Go to line go back to one
     caret (the main one: the last added, which the view follows).
   - IME: the composition is drawn at the cursor and only becomes text when committed.
-  - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is).
+  - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is). It
+    stops at 6 and 72 points, so zooming back reacts at once.
   - Word wrap (View > Word Wrap or the toolbar, saved, for all tabs): long lines continue on
     the next screen row, breaking after the last space that fits, or mid-word for a word
     longer than the window. Continuation rows have no line number. Up/Down and PgUp/PgDn move
@@ -86,8 +87,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - Searches the files on disk (not unsaved changes in open tabs), skipping hidden folders
     (`.git`…), symlinked folders, binary files (a NUL in the first 8000 bytes) and files over
     256 MB. Files that aren't UTF-8 are searched too.
-  - Results stream in while it runs, grouped by file with the matches highlighted; long lines
-    are cut around the first match. Stop cancels; it stops by itself at 100,000 matches.
+  - Results stream in while it runs, grouped by file with the matches highlighted. A line
+    whose first match lies beyond the panel's width is shown from shortly before it, with
+    "…" in front (lines over 300 chars are stored cut around it). Stop cancels; it stops by
+    itself at 100,000 matches.
   - Clicking a line opens the file (or switches to its tab) and selects the match.
 - **Go to line** (Ctrl+G).
 - **Status bar**: Ln/Col (of the main caret), how many carets when there are several,

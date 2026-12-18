@@ -4,6 +4,13 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Fixed
+
+- Zooming past the smallest or largest text size no longer needs as much zooming back
+  before the size changes again.
+- Find in Files shows matches that lie far right in a line: the line is shown from shortly
+  before the match.
+
 ## 0.7.0 (2026-12-17)
 
 ### Added

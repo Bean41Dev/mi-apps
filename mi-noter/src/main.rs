@@ -377,6 +377,10 @@ fn toggle_button<'a>(ui: &egui::Ui, on: bool, atoms: impl egui::IntoAtoms<'a>) -
     }
 }
 
+/// The text size zoom stays within, in points.
+const MIN_FONT: f32 = 6.0;
+const MAX_FONT: f32 = 72.0;
+
 struct App {
     tabs: Vec<Tab>,
     active: usize,
@@ -943,8 +947,8 @@ impl App {
             Command::PreviousTab => {
                 self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
             }
-            Command::ZoomIn => self.zoom *= 1.1,
-            Command::ZoomOut => self.zoom /= 1.1,
+            Command::ZoomIn => self.zoom_by(1.1),
+            Command::ZoomOut => self.zoom_by(1.0 / 1.1),
             Command::ZoomReset => self.zoom = 1.0,
             Command::OpenRecent(i) => {
                 if let Some(path) = self.recent.paths().get(i).cloned() {
@@ -969,7 +973,13 @@ impl App {
     }
 
     fn font_size(&self) -> f32 {
-        (self.settings.font_size * self.zoom).clamp(6.0, 72.0)
+        (self.settings.font_size * self.zoom).clamp(MIN_FONT, MAX_FONT)
+    }
+
+    /// Stops at the smallest and largest text size, so zooming back reacts at once.
+    fn zoom_by(&mut self, factor: f32) {
+        let size = self.settings.font_size;
+        self.zoom = (self.zoom * factor).clamp(MIN_FONT / size, MAX_FONT / size);
     }
 
     fn modal_open(&self) -> bool {
@@ -1429,7 +1439,7 @@ impl eframe::App for App {
             }
             let zoom = ctx.input(|i| i.zoom_delta());
             if zoom != 1.0 {
-                self.zoom *= zoom;
+                self.zoom_by(zoom);
             }
             commands.extend(menu.or(toolbar));
             for command in commands {
@@ -1844,6 +1854,26 @@ mod tests {
         frames.click(&mut app, close.center());
         assert!(app.index(first).is_none(), "the ✕ closes its own tab");
         assert_eq!(app.tab().id, second);
+    }
+
+    #[test]
+    fn zoom_stops_at_its_limits_and_reacts_at_once_on_the_way_back() {
+        let (ctx, mut app) = app();
+        for _ in 0..100 {
+            app.run(&ctx, Command::ZoomIn);
+        }
+        assert_eq!(app.font_size(), MAX_FONT);
+        app.run(&ctx, Command::ZoomOut);
+        assert!(
+            app.font_size() < MAX_FONT,
+            "one step back is a step smaller"
+        );
+        for _ in 0..100 {
+            app.run(&ctx, Command::ZoomOut);
+        }
+        assert_eq!(app.font_size(), MIN_FONT);
+        app.run(&ctx, Command::ZoomIn);
+        assert!(app.font_size() > MIN_FONT);
     }
 
     #[test]

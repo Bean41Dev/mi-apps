@@ -18,10 +18,10 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 
 ## Bugs
 
-- [ ] Zoom past its limit: the font size stops at 6–72 pt, but the zoom factor keeps growing
+- [x] Zoom past its limit: the font size stops at 6–72 pt, but the zoom factor keeps growing
       (or shrinking), so after scrolling past the limit you have to scroll back just as far
       before zoom reacts again. Stop the factor at the limits.
-- [ ] Find in Files results: a match far right in a long line can end up out of view; shift
+- [x] Find in Files results: a match far right in a long line can end up out of view; shift
       the shown part of the line so the match is visible.
 
 ## Next (notes of 2026-12-18)

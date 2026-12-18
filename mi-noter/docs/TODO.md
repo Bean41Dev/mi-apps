@@ -35,7 +35,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [ ] Tools > Generate hashes of text: MD5, SHA-1, SHA-256, SHA-512, CRC32. Of the selection,
       the document or files: to decide.
 - [ ] Compare files.
-- [ ] Highlight all other copies of the selected text faintly (after a double-click or any
+- [x] Highlight all other copies of the selected text faintly (after a double-click or any
       other selection).
 
 ## Phase 3 (pick from)

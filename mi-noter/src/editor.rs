@@ -467,6 +467,11 @@ pub fn show(
             let head_line = doc.rope.char_to_line(doc.sel.head);
             let text_color = visuals.text_color();
             let match_color = visuals.warn_fg_color.gamma_multiply(0.3);
+            // The other copies of a selection within a line (and not just spaces) show faintly.
+            let copies_of = (sels.len() == 1)
+                .then(|| doc.selected_text())
+                .filter(|s| !s.contains('\n') && !s.trim().is_empty());
+            let copy_color = visuals.selection.bg_fill.gamma_multiply(0.4);
             let mut cursor_rect = None;
             let mut other_carets = Vec::new();
             for line in first..end {
@@ -525,6 +530,17 @@ pub fn show(
                         vec2(clip.width(), laid.galley.size().y.max(row_h)),
                     );
                     painter.rect_filled(full, 0.0, visuals.faint_bg_color);
+                }
+                if let Some(needle) = &copies_of {
+                    let sel = doc.sel.range();
+                    for c in occurrences(&text.to_string(), needle) {
+                        let c = start + c.start..start + c.end;
+                        if c != sel {
+                            for r in span(&c) {
+                                painter.rect_filled(r, 2.0, copy_color);
+                            }
+                        }
+                    }
                 }
                 let from = matches.partition_point(|m| m.end <= start);
                 for m in matches[from..].iter().take_while(|m| m.start <= line_end) {
@@ -741,6 +757,19 @@ impl Metrics {
         let p = laid.pos(text, at - rope.line_to_char(line), self.tab_width);
         (p.x, (p.y / self.row_h).round() as usize)
     }
+}
+
+/// Where `needle` occurs in `line`, as char ranges, not overlapping.
+fn occurrences(line: &str, needle: &str) -> Vec<Range<usize>> {
+    let (mut byte, mut char) = (0, 0);
+    let n = needle.chars().count();
+    line.match_indices(needle)
+        .map(|(at, _)| {
+            char += line[byte..at].chars().count();
+            byte = at;
+            char..char + n
+        })
+        .collect()
 }
 
 /// A line without its line break.
@@ -2055,6 +2084,13 @@ mod tests {
             h.doc.others.is_empty(),
             "a plain click goes back to one caret"
         );
+    }
+
+    #[test]
+    fn occurrences_are_char_ranges() {
+        assert_eq!(occurrences("é x é xé", "é"), [0..1, 4..5, 7..8]);
+        assert_eq!(occurrences("aaaa", "aa"), [0..2, 2..4], "not overlapping");
+        assert!(occurrences("abc", "x").is_empty());
     }
 
     #[test]

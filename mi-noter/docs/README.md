@@ -67,6 +67,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     the ones inside them stay collapsed); Alt+Shift+Up collapses all, Alt+Shift+Down expands
     all. Ctrl+Alt+arrows do the same where the desktop lets them through (KDE does; GNOME
     keeps them for switching workspaces, in a setting its Settings app doesn't show).
+  - The other copies of the selected text are highlighted faintly (exact text and case;
+    a selection within one line, not just spaces; one selection, not several carets).
+    Only the lines on screen are searched, each frame, so there's nothing to keep up.
   - IME: the composition is drawn at the cursor and only becomes text when committed.
   - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is). It
     stops at 6 and 72 points, so zooming back reacts at once.

@@ -4,6 +4,10 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Selecting text (a double-click, a drag) faintly highlights its other copies on screen.
+
 ### Fixed
 
 - Copy matches and Copy lines wait for a search to finish after an edit, instead of copying

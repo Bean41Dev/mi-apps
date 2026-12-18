@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.8.0 (2026-12-18)
+
 ### Added
 
 - Find in Files: click a file's heading (with − / + in front) to hide or show its results.

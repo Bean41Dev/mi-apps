@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.12.0 (2026-12-18)
+
 ### Added
 
 - UTF-16 and Windows-1252 (Latin-1) files open and save in their encoding. Before, files

@@ -28,8 +28,8 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 
 - [x] Code folding: collapse blocks of code and JSON (by indentation, View > Collapse).
 - [x] Find in Files: collapse the results per file.
-- [ ] Find bar: buttons to copy the matches, and to copy the lines with a match; maybe the
-      same for Find in Files results.
+- [x] Find bar: buttons to copy the matches, and to copy the lines with a match.
+- [ ] Maybe the same for Find in Files results (lines over 300 chars are stored cut there).
 - [x] Status bar: total lines next to the line (`Ln 12/340, Col 5`); clicking it opens Go to
       line.
 - [ ] Tools > Generate hashes of text: MD5, SHA-1, SHA-256, SHA-512, CRC32. Of the selection,

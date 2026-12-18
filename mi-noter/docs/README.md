@@ -87,6 +87,9 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     Shift+Enter / Shift+F3 previous, both wrap around. Esc closes the bar.
   - Replace replaces the selected match and moves to the next; Replace all is one undo step.
   - The selection (if on one line) becomes the query when the bar opens.
+  - Copy matches puts the matched text on the clipboard, one match per line; Copy lines the
+    lines with a match, each once and in order (every line of a match over several).
+    "Copied 12 matches" shows until the query changes.
 - **Syntax highlighting** with the grammars built into
   [syntect](https://docs.rs/syntect) (Sublime Text's: Rust, C/C++, Python, JavaScript, HTML,
   shell, Markdown, YAML, …). The language is picked from the file extension, then the file

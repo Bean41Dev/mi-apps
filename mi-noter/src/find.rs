@@ -93,6 +93,8 @@ pub struct FindBar {
     error: Option<String>,
     /// Result of the last finished replace all.
     replaced: Option<usize>,
+    /// What the last copy button copied ("12 matches"), until the query changes.
+    copied: Option<String>,
     done: Option<Key>,
     matches: Arc<Vec<Range<usize>>>,
     running: Option<Running>,
@@ -211,6 +213,7 @@ impl FindBar {
             }
             if field.changed() {
                 self.replaced = None;
+                self.copied = None;
             }
             toggle(ui, &mut self.query.case, "Aa", "Match case");
             toggle(ui, &mut self.query.whole_word, "W", "Whole word");
@@ -234,6 +237,9 @@ impl FindBar {
                     (None, n) => format!("{n} results"),
                 });
             }
+            if let Some(copied) = &self.copied {
+                ui.weak(format!("Copied {copied}"));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("✕").on_hover_text("Close (Esc)").clicked() {
                     action = Action::Close;
@@ -245,6 +251,20 @@ impl FindBar {
                 };
                 if ui.small_button(label).clicked() {
                     self.replace = !self.replace;
+                }
+                let found = !matches.is_empty();
+                let lines = egui::Button::new("Copy lines").small();
+                let hint = "Copy the lines with a match, each once";
+                if ui.add_enabled(found, lines).on_hover_text(hint).clicked() {
+                    let (text, n) = matched_lines(doc, matches);
+                    ui.ctx().copy_text(text);
+                    self.copied = Some(plural(n, "line"));
+                }
+                let texts = egui::Button::new("Copy matches").small();
+                let hint = "Copy the matched text, one match per line";
+                if ui.add_enabled(found, texts).on_hover_text(hint).clicked() {
+                    ui.ctx().copy_text(matched_text(doc, matches));
+                    self.copied = Some(plural(matches.len(), "match"));
                 }
             });
         });
@@ -366,6 +386,38 @@ pub fn step(matches: &[Range<usize>], sel: Selection, forward: bool) -> Option<R
     matches.get(i).cloned()
 }
 
+fn plural(n: usize, what: &str) -> String {
+    match (n, what) {
+        (1, _) => format!("1 {what}"),
+        (_, "match") => format!("{n} matches"),
+        _ => format!("{n} {what}s"),
+    }
+}
+
+/// The matched text, one match per line.
+fn matched_text(doc: &Doc, matches: &[Range<usize>]) -> String {
+    let texts: Vec<String> = matches.iter().map(|m| doc.slice(m.clone())).collect();
+    texts.join("\n")
+}
+
+/// The lines with a match (all of them for a match over several lines), each once and in
+/// order, without their line breaks; and how many.
+fn matched_lines(doc: &Doc, matches: &[Range<usize>]) -> (String, usize) {
+    let rope = &doc.rope;
+    let mut lines: Vec<usize> = Vec::new();
+    for m in matches {
+        let first = rope.char_to_line(m.start);
+        let last = rope.char_to_line(m.end.saturating_sub(1).max(m.start));
+        // Matches come in order, so a line already taken is the last one taken.
+        let from = lines.last().map_or(first, |&l| first.max(l + 1));
+        lines.extend(from..=last);
+    }
+    let texts: Vec<String> = (lines.iter())
+        .map(|&l| rope.line(l).to_string().trim_end_matches('\n').to_owned())
+        .collect();
+    (texts.join("\n"), lines.len())
+}
+
 fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str, hint: &str) {
     if ui
         .add(crate::toggle_button(ui, *on, label))
@@ -437,6 +489,27 @@ mod tests {
             .build()
             .is_err()
         );
+    }
+
+    #[test]
+    fn copies_the_matches_or_the_lines_with_one() {
+        let mut doc = Doc::new(None);
+        doc.rope = Rope::from_str("a=1, b=2\nnone\nc=3\nd=\n4");
+        // Two on the first line, one on the third, one over the last two lines.
+        let matches = all(
+            &query(r"\w=\s*\d", false, false, true),
+            &doc.rope.to_string(),
+        );
+        assert_eq!(matches.len(), 4);
+        assert_eq!(matched_text(&doc, &matches), "a=1\nb=2\nc=3\nd=\n4");
+        let (lines, n) = matched_lines(&doc, &matches);
+        assert_eq!(
+            lines, "a=1, b=2\nc=3\nd=\n4",
+            "each line once, \"none\" left out"
+        );
+        assert_eq!(n, 4);
+        assert_eq!(plural(1, "match"), "1 match");
+        assert_eq!(plural(3, "line"), "3 lines");
     }
 
     #[test]

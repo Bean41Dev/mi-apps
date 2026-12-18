@@ -252,7 +252,9 @@ impl FindBar {
                 if ui.small_button(label).clicked() {
                     self.replace = !self.replace;
                 }
-                let found = !matches.is_empty();
+                // Not while a new search runs: the matches shown meanwhile are the ones from
+                // before the last edit, at old positions.
+                let found = !matches.is_empty() && !searching;
                 let lines = egui::Button::new("Copy lines").small();
                 let hint = "Copy the lines with a match, each once";
                 if ui.add_enabled(found, lines).on_hover_text(hint).clicked() {

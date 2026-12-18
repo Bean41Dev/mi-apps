@@ -4,6 +4,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Fixed
+
+- Copy matches and Copy lines wait for a search to finish after an edit, instead of copying
+  from where the matches were before it.
+
 ## 0.10.0 (2026-12-18)
 
 ### Added

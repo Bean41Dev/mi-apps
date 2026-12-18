@@ -707,7 +707,10 @@ impl PlotTab {
             if ui.button("Copy data as CSV").clicked() {
                 ui.ctx().copy_text(self.csv());
             }
-            ui.weak("Drag to pan, scroll to zoom, double-click to reset; click a legend entry to hide it.");
+            ui.weak(
+                "Drag or scroll to pan, Ctrl+scroll to zoom, double-click to reset; click a \
+                 legend entry to hide it.",
+            );
         });
         let n = self.charts.len().max(1) as f32;
         let gap = ui.spacing().item_spacing.y;

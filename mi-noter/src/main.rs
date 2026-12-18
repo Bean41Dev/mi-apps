@@ -1680,8 +1680,9 @@ impl eframe::App for App {
             if self.find.open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.find.open = false;
             }
+            // In a plot tab, Ctrl+wheel and pinching zoom the plot, not the text.
             let zoom = ctx.input(|i| i.zoom_delta());
-            if zoom != 1.0 {
+            if zoom != 1.0 && self.tab().plot.is_none() {
                 self.zoom_by(zoom);
             }
             commands.extend(menu.or(toolbar));
@@ -2133,6 +2134,23 @@ mod tests {
             // Long enough that the next press isn't a third click.
             self.time += 1.0;
         }
+    }
+
+    #[test]
+    fn zooming_a_plot_leaves_the_text_size_alone() {
+        let (ctx, mut app) = app();
+        app.tab_mut().doc.rope = ropey::Rope::from_str("[1, 4, 9]");
+        app.run(&ctx, Command::Plot);
+        let chart = app.plot_dialog.take().unwrap().chart();
+        app.add_chart(chart, None);
+        let mut frames = Frames { ctx, time: 0.0 };
+        let zoom = || vec![egui::Event::Zoom(1.5)];
+        frames.run(&mut app, vec![]);
+        frames.run(&mut app, zoom());
+        assert_eq!(app.zoom, 1.0, "the plot tab's zoom is the plot's");
+        app.active = 0;
+        frames.run(&mut app, zoom());
+        assert_eq!(app.zoom, 1.5, "a text tab still zooms its text");
     }
 
     #[test]

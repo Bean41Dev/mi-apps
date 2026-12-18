@@ -9,6 +9,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 - Plot data (Tools > Plot Data… or the chart button): chart JSON, JSON lines or CSV from the
   open tab, with a time axis, one line per value of a column (Split by), several charts per
   plot tab, Save as PNG and Copy data as CSV.
+- The window opens at the size it had when you quit, maximized if it was (and on X11 at the
+  same place).
 
 ## 0.13.0 (2026-12-18)
 

@@ -174,6 +174,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   aren't kept (yet). Saved on exit to `$XDG_STATE_HOME/mi-noter/session`, one path per line,
   `*` before the active one; when quitting asks about unsaved files, the tabs as they were
   when the quit started.
+  - The window's size and whether it was maximized come back too (maximized keeps the size
+    from before, for un-maximizing), and on X11 its position: `$XDG_STATE_HOME/mi-noter/window`
+    (`width`, `height`, `x`, `y`, `maximized`). The size is egui's viewport size, followed
+    every frame (`session::Window`), since on Wayland winit reports no window rectangle.
 - **Files changed by other programs** (git, a build, another editor): a background thread
   looks at the open files every second (modification time, size, inode; `files::Stamp`), so
   a tool that replaces the file instead of writing into it is noticed too, and it works on
@@ -331,6 +335,8 @@ Also:
   window's edge.
 - Find in Files searches what's on disk, so unsaved changes in open tabs aren't found, and
   it doesn't read `.gitignore` (it only skips hidden folders).
+- The window's position comes back on X11 only (Wayland doesn't let apps place windows), and
+  as saved, so a window last on a monitor that's gone opens off screen there.
 - Plot data: times show in UTC; the data is read on the UI thread (tens of ms for a few MB);
   records holding long arrays make very wide tables; Save as PNG captures what's on screen
   (scrolled-away charts aren't in it).

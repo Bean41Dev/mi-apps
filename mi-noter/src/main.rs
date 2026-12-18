@@ -43,12 +43,20 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let listener = socket.and_then(|s| instance::bind(&s).map(|l| (l, s)));
+    let window = session::load_window();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("mi-noter")
+        .with_app_id("mi-noter")
+        .with_inner_size(window.size.unwrap_or([1000.0, 680.0]))
+        .with_min_inner_size([480.0, 320.0])
+        .with_maximized(window.maximized);
+    // shortcut: an X11 position is used as saved, so a window last on a monitor that's gone
+    // opens off screen; check it against the monitors if that turns up.
+    if let Some(pos) = window.pos {
+        viewport = viewport.with_position(pos);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("mi-noter")
-            .with_app_id("mi-noter")
-            .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([480.0, 320.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -77,6 +85,7 @@ fn main() -> eframe::Result {
                 session::load(),
                 paths,
             );
+            app.window = window;
             app.wayland = wayland::start(cc, app.jobs.sender());
             app.instance = listener.map(|(listener, socket)| {
                 instance::serve(listener, socket, app.jobs.sender(), cc.egui_ctx.clone())
@@ -495,6 +504,8 @@ struct App {
     /// Taking the files of later launches.
     instance: Option<instance::Server>,
     window_title: String,
+    /// The window's size and place, saved on exit.
+    window: session::Window,
     /// The Plot Data dialog.
     plot_dialog: Option<plot::Dialog>,
     /// Plot tabs made so far, for their names.
@@ -544,6 +555,7 @@ impl App {
             wayland: None,
             instance: None,
             window_title: String::new(),
+            window: session::Window::default(),
             plot_dialog: None,
             plots: 0,
         };
@@ -1633,11 +1645,13 @@ impl eframe::App for App {
         }
         let session = self.quit_session.take().unwrap_or_else(|| self.session());
         session::save(&session);
+        session::save_window(&self.window);
         self.updates.restart_on_exit(&self.reopen);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ctx.input(|i| self.window.update(i));
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_now
             && self.tabs.iter().any(|t| t.doc.is_dirty() || t.busy)

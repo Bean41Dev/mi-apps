@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.11.0 (2026-12-18)
+
 ### Added
 
 - Selecting text (a double-click, a drag) faintly highlights its other copies on screen.

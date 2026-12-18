@@ -53,7 +53,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     selections with line breaks; a paste with as many lines as there are carets gives each
     its own line. Esc, a plain click, Select All, find, replace and Go to line go back to one
     caret (the main one: the last added, which the view follows).
-  - Folding: a line whose next lines are indented further has a ⌄ next to its number;
+  - Folding: a line whose next lines are indented further has a ⌄ next to its number (the
+    pointer is a hand over it, an arrow over the rest of the line numbers);
     clicking it hides those lines (› then, and "…" after the line) up to the next line
     indented no further, like the closing `}` or `]`, which stays. Works for any indented
     text (code, JSON, YAML, Python, outlines). Up/Down and clicks step over a folded block; a

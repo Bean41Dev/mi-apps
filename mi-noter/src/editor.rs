@@ -831,8 +831,28 @@ fn on_pointer(
     clip: Rect,
     markers: Range<f32>,
 ) {
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    // The fold marker's line under `pos`, if there's one there.
+    let marker_at = |doc: &Doc, view: &View, pos: Pos2| {
+        if !markers.contains(&pos.x) {
+            return None;
+        }
+        let row = ((pos.y - origin.y) / metrics.row_h).floor().max(0.0) as usize;
+        let (line, row_in_line) = view.row_line(row, doc.rope.len_lines());
+        let marked = view.folds.contains(&line) || foldable(&doc.rope, line, metrics.tab_width);
+        (row_in_line == 0 && marked).then_some(line)
+    };
+    if response.hovered()
+        && let Some(hover) = ui.input(|i| i.pointer.hover_pos())
+    {
+        let icon = if marker_at(doc, view, hover).is_some() {
+            CursorIcon::PointingHand
+        } else if hover.x < markers.end - PAD {
+            // The line numbers.
+            CursorIcon::Default
+        } else {
+            CursorIcon::Text
+        };
+        ui.ctx().set_cursor_icon(icon);
     }
     let (pressed, pos, time, mods) = ui.input(|i| {
         (
@@ -845,19 +865,16 @@ fn on_pointer(
     let (shift, ctrl) = (mods.shift, mods.command);
     let Some(pos) = pos else { return };
     // A press on a fold marker folds or opens that block.
-    if pressed && response.contains_pointer() && markers.contains(&pos.x) {
-        let row = ((pos.y - origin.y) / metrics.row_h).floor().max(0.0) as usize;
-        let (line, row_in_line) = view.row_line(row, doc.rope.len_lines());
-        let tab_width = metrics.tab_width;
-        if row_in_line == 0 && (view.folds.contains(&line) || foldable(&doc.rope, line, tab_width))
-        {
-            toggle_fold(doc, view, line, tab_width);
-            // Not the start of a drag selection.
-            view.clicks.0 = 0;
-            response.request_focus();
-            ui.ctx().request_repaint();
-            return;
-        }
+    if pressed
+        && response.contains_pointer()
+        && let Some(line) = marker_at(doc, view, pos)
+    {
+        toggle_fold(doc, view, line, metrics.tab_width);
+        // Not the start of a drag selection.
+        view.clicks.0 = 0;
+        response.request_focus();
+        ui.ctx().request_repaint();
+        return;
     }
     if pressed && response.contains_pointer() {
         response.request_focus();
@@ -2030,6 +2047,23 @@ mod tests {
             h.frame(vec![press(true)]);
             h.frame(vec![press(false)]);
         };
+
+        // A hand over a fold marker, an arrow over the rest of the gutter, else a text cursor.
+        let cursor = |h: &mut Harness, pos| {
+            h.frame(vec![Event::PointerMoved(pos)]);
+            h.frame(vec![]).platform_output.cursor_icon
+        };
+        assert_eq!(cursor(&mut h, marker(1)), CursorIcon::PointingHand);
+        assert_eq!(
+            cursor(&mut h, marker(2)),
+            CursorIcon::Default,
+            "no marker on \"  a\""
+        );
+        assert_eq!(
+            cursor(&mut h, pos2(char_w, row_h * 1.5)),
+            CursorIcon::Default
+        );
+        assert_eq!(cursor(&mut h, pos2(400.0, row_h * 1.5)), CursorIcon::Text);
 
         // A caret in the block (at the end of "  a") moves to the end of the line that folds.
         h.doc.select(Selection::cursor(9));

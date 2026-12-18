@@ -4,6 +4,7 @@
 //! Word wrap counts columns: the editor font is monospace, so a screen row holds a fixed
 //! number of chars, and the rows of every line can be counted without laying them out.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -12,6 +13,8 @@ use eframe::egui::{
     Rect, Sense, Ui, pos2, text::CCursor, vec2,
 };
 use ropey::{Rope, RopeSlice};
+
+use mi_kit::widgets::icon;
 
 use crate::doc::{Doc, EditKind, Selection};
 use crate::highlight::{Highlight, Span};
@@ -40,12 +43,21 @@ pub struct View {
     /// Click count (for double and triple clicks), time and position of the last press.
     clicks: (u32, f64, usize),
     pub highlight: Highlight,
-    /// Screen rows of the lines while wrapping.
+    /// Screen rows of the lines while wrapping or folding.
     wrap: Option<Wrap>,
+    /// The first lines of the folded blocks (see `fold_end`).
+    folds: BTreeSet<usize>,
+    /// The lines the folds hide, in order and apart: what `sync` keeps the rows of at zero.
+    hidden: Vec<Range<usize>>,
+    /// `folds` changed since the last `sync`.
+    folds_changed: bool,
+    /// The number of lines at the last `sync`, to move the folds below an edit.
+    n_lines: usize,
 }
 
-/// Where each line starts on screen when long lines wrap at `cols` columns: `starts[i]` is
-/// the first row of line `i`, and the last entry is the total.
+/// Where each line starts on screen when long lines wrap at `cols` columns (or don't wrap,
+/// `usize::MAX`, but some are folded away): `starts[i]` is the first row of line `i`, and the
+/// last entry is the total. Hidden lines take no rows.
 #[derive(Default)]
 struct Wrap {
     cols: usize,
@@ -87,15 +99,106 @@ impl View {
     fn row_line(&self, row: usize, n_lines: usize) -> (usize, usize) {
         let line = match &self.wrap {
             None => row,
-            Some(w) => w.starts.partition_point(|&s| s <= row) - 1,
+            // Below the text: the last row's line (not the hidden ones after it).
+            Some(w) => {
+                let last_row = w.starts[w.starts.len() - 1].saturating_sub(1);
+                w.starts.partition_point(|&s| s <= row.min(last_row)) - 1
+            }
         }
         .min(n_lines - 1);
         (line, row - self.line_row(line))
     }
+
+    fn is_hidden(&self, line: usize) -> bool {
+        let i = self.hidden.partition_point(|r| r.end <= line);
+        self.hidden.get(i).is_some_and(|r| r.start <= line)
+    }
 }
 
-/// Catches up with changes to the text (from the editor or elsewhere: find bar, reload) and
-/// to the wrap width. Runs before anything reads the rows, and after every edit.
+/// How far `line` (from the rope) is indented, in columns; None for a blank line.
+fn indent_of(line: RopeSlice, tab_width: usize) -> Option<usize> {
+    let mut col = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => col += 1,
+            '\t' => col += tab_width - col % tab_width,
+            '\n' => return None,
+            _ => return Some(col),
+        }
+    }
+    None
+}
+
+/// Whether the lines after `line` are indented further, so it can be folded.
+fn foldable(rope: &Rope, line: usize, tab_width: usize) -> bool {
+    let Some(base) = indent_of(rope.line(line), tab_width) else {
+        return false;
+    };
+    (rope.lines_at(line + 1))
+        .find_map(|l| indent_of(l, tab_width))
+        .is_some_and(|next| next > base)
+}
+
+/// The last line a fold of `line` hides: the block of lines indented further than it (blank
+/// lines inside it too, not after it). None if there's no such block.
+fn fold_end(rope: &Rope, line: usize, tab_width: usize) -> Option<usize> {
+    let base = indent_of(rope.line(line), tab_width)?;
+    let mut end = None;
+    for (i, l) in rope.lines_at(line + 1).enumerate() {
+        match indent_of(l, tab_width) {
+            None => {}
+            Some(indent) if indent > base => end = Some(line + 1 + i),
+            Some(_) => break,
+        }
+    }
+    end
+}
+
+/// Recomputes `hidden` from `folds`, dropping folds that can't fold any more.
+fn update_hidden(rope: &Rope, view: &mut View, tab_width: usize) {
+    let mut hidden: Vec<Range<usize>> = Vec::new();
+    view.folds.retain(|&line| {
+        let end = (line < rope.len_lines())
+            .then(|| fold_end(rope, line, tab_width))
+            .flatten();
+        let Some(end) = end else { return false };
+        // A fold inside a folded block is hidden with it, and kept for when that one opens.
+        if hidden.last().is_none_or(|last| line >= last.end) {
+            hidden.push(line + 1..end + 1);
+        }
+        true
+    });
+    view.hidden = hidden;
+}
+
+/// Folds the block under `line` or opens it. Carets in the block move to the end of `line`.
+fn toggle_fold(doc: &mut Doc, view: &mut View, line: usize, tab_width: usize) {
+    view.folds_changed = true;
+    if view.folds.remove(&line) {
+        return;
+    }
+    let Some(end) = fold_end(&doc.rope, line, tab_width) else {
+        return;
+    };
+    view.folds.insert(line);
+    let rope = &doc.rope;
+    let line_end = rope.line_to_char(line) + line_text(rope, line).len_chars();
+    let inside = |at: usize| (line + 1..=end).contains(&rope.char_to_line(at));
+    let (sels, main) = all(doc);
+    if sels.iter().any(|s| inside(s.head)) {
+        let mut moved: Vec<Selection> = (sels.into_iter())
+            .map(|s| match inside(s.head) {
+                true => Selection::cursor(line_end),
+                false => s,
+            })
+            .collect();
+        let main = moved.remove(main);
+        doc.set_carets(main, moved);
+    }
+}
+
+/// Catches up with changes to the text (from the editor or elsewhere: find bar, reload), to
+/// the folds and to the wrap width. Runs before anything reads the rows, and after every edit.
 fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
     let changed = doc.take_changed();
     let rope = &doc.rope;
@@ -106,21 +209,63 @@ fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
         let line = rope.char_to_line(from.min(len));
         (line, rope.char_to_line(len - tail.min(len)) + 1)
     });
-    if let Some((line, _)) = changed {
+    let mut hidden_changed = std::mem::take(&mut view.folds_changed);
+    if let Some((line, unchanged)) = changed {
         view.highlight.invalidate_from(line);
+        if !view.folds.is_empty() {
+            // Folds above the change stay, folds of changed lines open, and the ones below
+            // move with their lines.
+            let delta = rope.len_lines() as isize - view.n_lines as isize;
+            let unchanged_before = unchanged.saturating_add_signed(-delta);
+            view.folds = (view.folds.iter())
+                .filter_map(|&f| match f {
+                    f if f < line => Some(f),
+                    f if f >= unchanged_before => Some(f.saturating_add_signed(delta)),
+                    _ => None,
+                })
+                .collect();
+            hidden_changed = true;
+        }
     }
-    let Some(cols) = cols else {
+    view.n_lines = rope.len_lines();
+    if hidden_changed {
+        update_hidden(rope, view, tab_width);
+    }
+    // A caret that ends up in a folded block (an arrow key, find, Go to line) opens it.
+    if !view.hidden.is_empty() {
+        let lines: Vec<usize> = (all(doc).0.iter())
+            .map(|s| rope.char_to_line(s.head))
+            .filter(|&l| view.is_hidden(l))
+            .collect();
+        if !lines.is_empty() {
+            view.folds.retain(|&f| {
+                let end = fold_end(rope, f, tab_width);
+                !lines.iter().any(|&l| f < l && end.is_some_and(|e| l <= e))
+            });
+            update_hidden(rope, view, tab_width);
+            hidden_changed = true;
+        }
+    }
+    if cols.is_none() && view.folds.is_empty() {
         view.wrap = None;
         return;
-    };
+    }
+    let cols = cols.unwrap_or(usize::MAX);
+    let hidden = &view.hidden;
     let rows = |width: usize, line: usize| {
-        if width <= cols {
+        let i = hidden.partition_point(|r| r.end <= line);
+        if hidden.get(i).is_some_and(|r| r.start <= line) {
+            0
+        } else if width <= cols {
             1
         } else {
             rows_of(rope.line(line), cols, tab_width)
         }
     };
     let w = view.wrap.get_or_insert_with(Wrap::default);
+    if hidden_changed {
+        w.cols = 0;
+    }
     if w.tab_width != tab_width || w.starts.is_empty() {
         w.tab_width = tab_width;
         w.widths = rope.lines().map(|l| width(l, tab_width)).collect();
@@ -176,7 +321,10 @@ pub fn show(
     let (row_h, char_w) = ui
         .ctx()
         .fonts_mut(|f| (f.row_height(font), f.glyph_width(font, ' ')));
-    let gutter_w = |n_lines: usize| (n_lines.to_string().len().max(3) as f32 + 1.5) * char_w;
+    // The line numbers, then a column for the fold markers.
+    let marker_w = 1.5 * char_w;
+    let gutter_w =
+        |n_lines: usize| (n_lines.to_string().len().max(3) as f32 + 1.5) * char_w + marker_w;
     // One column spare for the cursor after a full row; a solid vertical scroll bar takes its
     // own space.
     let wrap = style.wrap.then(|| {
@@ -235,8 +383,19 @@ pub fn show(
             let response = ui.interact(rect, id, Sense::click_and_drag());
             let clip = ui.clip_rect();
             let text_origin = rect.min + vec2(gutter_w + PAD, 0.0);
+            // The fold markers' column, and the space up to the text.
+            let markers = clip.min.x + gutter_w - marker_w..clip.min.x + gutter_w + PAD;
 
-            on_pointer(ui, doc, view, &metrics, &response, text_origin, clip);
+            on_pointer(
+                ui,
+                doc,
+                view,
+                &metrics,
+                &response,
+                text_origin,
+                clip,
+                markers,
+            );
             // A middle-click paste may have changed the text.
             sync(doc, view, wrap, style.tab_width);
             let n_lines = doc.rope.len_lines();
@@ -258,6 +417,9 @@ pub fn show(
             let mut cursor_rect = None;
             let mut other_carets = Vec::new();
             for line in first..end {
+                if view.is_hidden(line) {
+                    continue;
+                }
                 let top = pos2(text_origin.x, line_y(view, line));
                 let start = doc.rope.line_to_char(line);
                 let text = line_text(&doc.rope, line);
@@ -323,6 +485,16 @@ pub fn show(
                     }
                 }
                 painter.galley(top, laid.galley.clone(), text_color);
+                if view.folds.contains(&line) {
+                    // "…" after the text: there's more.
+                    let last = laid.galley.rows.last().map_or(Rect::ZERO, |r| r.rect());
+                    let at = pos2(top.x + last.max.x + char_w, top.y + last.min.y);
+                    let r =
+                        Rect::from_min_size(at, vec2(3.0 * char_w, row_h)).shrink2(vec2(0.0, 2.0));
+                    painter.rect_filled(r, 3.0, visuals.widgets.inactive.weak_bg_fill);
+                    let weak = visuals.weak_text_color();
+                    painter.text(r.center(), Align2::CENTER_CENTER, "…", font.clone(), weak);
+                }
                 for (i, s) in here.filter(|(_, s)| caret_here(s)) {
                     let caret = Rect::from_min_size(pos_at(s.head), vec2(2.0, row_h));
                     match i == main {
@@ -373,14 +545,24 @@ pub fn show(
             // Line numbers stay put when scrolling sideways, over the text that scrolls under them.
             let gutter = Rect::from_min_size(clip.min, vec2(gutter_w, clip.height()));
             painter.rect_filled(gutter, 0.0, visuals.panel_fill);
-            for line in first..end {
-                let color = if line == head_line {
-                    text_color
-                } else {
-                    visuals.weak_text_color()
-                };
-                let pos = pos2(gutter.max.x - char_w * 0.5, line_y(view, line));
+            let weak = visuals.weak_text_color();
+            let marker_font = FontId::proportional(font.size * 0.85);
+            for line in (first..end).filter(|&l| !view.is_hidden(l)) {
+                let color = if line == head_line { text_color } else { weak };
+                let y = line_y(view, line);
+                let pos = pos2(gutter.max.x - marker_w - char_w * 0.5, y);
                 painter.text(pos, Align2::RIGHT_TOP, line + 1, font.clone(), color);
+                let marker = if view.folds.contains(&line) {
+                    Some(icon::CARET_RIGHT)
+                } else if foldable(&doc.rope, line, style.tab_width) {
+                    Some(icon::CARET_DOWN)
+                } else {
+                    None
+                };
+                if let Some(marker) = marker {
+                    let at = pos2(gutter.max.x - marker_w * 0.5, y + row_h * 0.5);
+                    painter.text(at, Align2::CENTER_CENTER, marker, marker_font.clone(), weak);
+                }
             }
         });
 }
@@ -638,6 +820,7 @@ fn char_col(line: RopeSlice, display: usize, tab_width: usize) -> usize {
     line.len_chars()
 }
 
+#[expect(clippy::too_many_arguments)]
 fn on_pointer(
     ui: &Ui,
     doc: &mut Doc,
@@ -646,6 +829,7 @@ fn on_pointer(
     response: &egui::Response,
     origin: Pos2,
     clip: Rect,
+    markers: Range<f32>,
 ) {
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
@@ -660,6 +844,21 @@ fn on_pointer(
     });
     let (shift, ctrl) = (mods.shift, mods.command);
     let Some(pos) = pos else { return };
+    // A press on a fold marker folds or opens that block.
+    if pressed && response.contains_pointer() && markers.contains(&pos.x) {
+        let row = ((pos.y - origin.y) / metrics.row_h).floor().max(0.0) as usize;
+        let (line, row_in_line) = view.row_line(row, doc.rope.len_lines());
+        let tab_width = metrics.tab_width;
+        if row_in_line == 0 && (view.folds.contains(&line) || foldable(&doc.rope, line, tab_width))
+        {
+            toggle_fold(doc, view, line, tab_width);
+            // Not the start of a drag selection.
+            view.clicks.0 = 0;
+            response.request_focus();
+            ui.ctx().request_repaint();
+            return;
+        }
+    }
     if pressed && response.contains_pointer() {
         response.request_focus();
         ui.memory_mut(|m| m.interrupt_ime());
@@ -1731,8 +1930,9 @@ mod tests {
         let (row_h, char_w) = h
             .ctx
             .fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, ' ')));
-        // Where the text starts: after the gutter (3 digits and a half on each side) and PAD.
-        let x0 = 4.5 * char_w + PAD;
+        // Where the text starts: after the gutter (3 digits, a half on each side, the fold
+        // markers' 1.5) and PAD.
+        let x0 = 6.0 * char_w + PAD;
         let at = |line: usize, col: usize| {
             pos2(
                 x0 + (col as f32 + 0.2) * char_w,
@@ -1785,6 +1985,92 @@ mod tests {
             h.doc.others.is_empty(),
             "a plain click goes back to one caret"
         );
+    }
+
+    #[test]
+    fn blocks_fold_by_indentation() {
+        let r = rope("fn a() {\n    x\n\n    if y {\n\t\tz\n    }\n}\nlast\n  tail");
+        assert!(foldable(&r, 0, 4));
+        assert_eq!(
+            fold_end(&r, 0, 4),
+            Some(5),
+            "up to the deepest line before the closing brace"
+        );
+        assert_eq!(
+            fold_end(&r, 3, 4),
+            Some(4),
+            "tabs count their columns (8 here)"
+        );
+        assert!(!foldable(&r, 1, 4), "the next line isn't indented further");
+        assert!(!foldable(&r, 2, 4), "a blank line doesn't fold");
+        assert_eq!(fold_end(&r, 7, 4), Some(8), "to the end of the text");
+        assert_eq!(fold_end(&r, 8, 4), None);
+    }
+
+    #[test]
+    fn folding_hides_a_block_until_a_caret_goes_into_it() {
+        let none = egui::Modifiers::NONE;
+        let mut h = Harness::new();
+        h.frame(vec![text("top\n{\n  a\n  b\n}\nend")]);
+        let font = style(true).font;
+        let (row_h, char_w) = h
+            .ctx
+            .fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, ' ')));
+        // The fold markers' column: the end of the gutter (6 chars wide).
+        let marker = |line: usize| pos2(5.25 * char_w, row_h * (line as f32 + 0.5));
+        let click = |h: &mut Harness, pos| {
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: none,
+            };
+            h.time += 1.0;
+            h.frame(vec![Event::PointerMoved(pos)]);
+            h.frame(vec![press(true)]);
+            h.frame(vec![press(false)]);
+        };
+
+        // A caret in the block (at the end of "  a") moves to the end of the line that folds.
+        h.doc.select(Selection::cursor(9));
+        click(&mut h, marker(1));
+        assert_eq!(
+            h.doc.sel,
+            Selection::cursor(5),
+            "from inside the block to the end of the opening line"
+        );
+        assert!(h.view.is_hidden(2) && h.view.is_hidden(3) && !h.view.is_hidden(4));
+        assert_eq!(h.view.total_rows(6), 4);
+        h.frame(vec![key(Key::ArrowDown, none)]);
+        assert_eq!(
+            h.doc.rope.char_to_line(h.doc.sel.head),
+            4,
+            "Down steps over the block"
+        );
+
+        // Typing above moves the fold along; the click on the line below the fold still
+        // lands on "end".
+        h.frame(vec![
+            key(Key::Home, egui::Modifiers::COMMAND),
+            text("new\n"),
+        ]);
+        assert!(
+            h.view.is_hidden(3) && h.view.is_hidden(4),
+            "moved down a line"
+        );
+        click(&mut h, pos2(400.0, row_h * 4.5));
+        assert_eq!(h.doc.rope.char_to_line(h.doc.sel.head), 6);
+
+        // Right from the end of "{" goes into the block, which opens.
+        h.doc.select(Selection::cursor(9));
+        h.frame(vec![key(Key::ArrowRight, none)]);
+        assert!(!h.view.is_hidden(3), "opened");
+        assert_eq!(h.view.total_rows(7), 7);
+
+        // With word wrap the same rows hide.
+        h.wrap = true;
+        click(&mut h, marker(2));
+        assert_eq!(h.view.total_rows(7), 5);
     }
 
     #[test]

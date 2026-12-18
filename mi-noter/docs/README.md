@@ -53,6 +53,13 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     selections with line breaks; a paste with as many lines as there are carets gives each
     its own line. Esc, a plain click, Select All, find, replace and Go to line go back to one
     caret (the main one: the last added, which the view follows).
+  - Folding: a line whose next lines are indented further has a ⌄ next to its number;
+    clicking it hides those lines (› then, and "…" after the line) up to the next line
+    indented no further, like the closing `}` or `]`, which stays. Works for any indented
+    text (code, JSON, YAML, Python, outlines). Up/Down and clicks step over a folded block; a
+    caret that goes into it (Right from the line's end, find, Go to line) opens it, and so
+    does an edit of the folded line. Folding with carets in the block moves them to the end
+    of the folded line. Folds are per tab and not remembered.
   - IME: the composition is drawn at the cursor and only becomes text when committed.
   - Zoom: Ctrl+wheel, Ctrl+plus/minus, Ctrl+0; not saved (the font size setting is). It
     stops at 6 and 72 points, so zooming back reacts at once.

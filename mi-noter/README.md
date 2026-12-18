@@ -5,10 +5,12 @@ stays responsive while you edit them.
 
 ## Features
 
-- **Tabs**: open several files; a ● marks unsaved changes, and closing or quitting asks
-  before anything is lost. A toolbar for New, Open and Save; double-click next to the tabs
-  for a new file. Drop files anywhere on the window to open them. The files you had open
-  come back the next time you start mi-noter.
+- **Tabs**: open several files; a ● marks unsaved changes, and closing a tab asks before
+  anything is lost. A toolbar for New, Open and Save; double-click next to the tabs for a new
+  file. Drop files anywhere on the window to open them.
+- **Picks up where you left off**: quitting doesn't ask about unsaved work. Your tabs come
+  back the next time you start mi-noter, unsaved changes and untitled tabs included (Ctrl+Z
+  on a file goes back to what's on disk).
 - **One window**: `mi-noter file.txt` (or "Open with") opens the file as a new tab in the
   running mi-noter, and leaves your terminal free right away.
 - **Files changed by other programs** reload by themselves; if you have unsaved changes,

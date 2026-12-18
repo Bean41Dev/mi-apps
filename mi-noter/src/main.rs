@@ -22,7 +22,7 @@ use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
 use mi_kit::widgets::{self, icon};
 
-use doc::{Doc, Encoding, LineEnding, Selection};
+use doc::{Doc, EditKind, Encoding, LineEnding, Selection};
 use files::{Done, Jobs, Pick};
 use find::{Action, FindBar};
 use settings::{FONT_SIZES, Settings, TAB_WIDTHS};
@@ -257,6 +257,29 @@ impl Tab {
     }
 }
 
+/// A file of the last session being opened.
+struct Restoring {
+    path: PathBuf,
+    backup: Option<session::Backup>,
+    active: bool,
+}
+
+/// Puts a backup's unsaved text into `doc` as one edit, so undo goes back to the file as it
+/// is on disk, and its line ending and encoding.
+// shortcut: read on the UI thread at start; move to a job if huge unsaved files stall it.
+fn apply_backup(doc: &mut Doc, backup: &session::Backup) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(&backup.file)?;
+    if doc.rope != text.as_str() {
+        let all = 0..doc.len_chars();
+        doc.replace(all, &text, EditKind::Other);
+        doc.break_undo_group();
+        doc.select(Selection::cursor(0));
+    }
+    backup.eol.apply(doc);
+    backup.encoding.apply(doc);
+    Ok(())
+}
+
 /// One editor widget id for all tabs, so the keyboard focus stays on it when switching tabs.
 fn editor_id() -> egui::Id {
     egui::Id::unique("editor")
@@ -488,16 +511,18 @@ struct App {
     /// Files being opened from Find in Files results or restored from the last session: they
     /// don't go into Open Recent.
     skip_recent: HashSet<PathBuf>,
-    /// The last session's files still to open, one after another so the tabs keep their order.
-    restore: VecDeque<PathBuf>,
+    /// The last session's tabs still to open (and whether each was the active one), one after
+    /// another so the tabs keep their order.
+    restore: VecDeque<(session::SessionTab, bool)>,
     /// The session file being opened now (a missing one is skipped quietly).
-    restoring: Option<PathBuf>,
+    restoring: Option<Restoring>,
     /// The tab to make active once the session is restored.
-    restore_active: Option<PathBuf>,
+    restore_active: Option<u64>,
     /// Files from the command line, opened once the session is back: after its tabs, and
     /// active.
     after_restore: Vec<PathBuf>,
-    /// The open files when quitting started: the quit closes the tabs one by one.
+    /// The session to save on exit, taken when quitting started (the quit may close the tabs
+    /// one by one).
     quit_session: Option<session::Session>,
     /// Dropped files and coming to the front, on Wayland.
     wayland: Option<wayland::Wayland>,
@@ -562,29 +587,52 @@ impl App {
         app.add_tab(Doc::new(None), 0);
         // The files open when mi-noter last quit, then any from the command line ("Open with"):
         // there's one window for all launches.
-        app.restore = session.paths.into();
-        app.restore_active = session.active;
+        let active = session.active;
+        app.restore = (session.tabs.into_iter().enumerate())
+            .map(|(i, tab)| (tab, Some(i) == active))
+            .collect();
         app.after_restore = paths;
         app.next_restore();
         app
     }
 
-    /// Opens the next file of the last session, or, when they're all done, activates the tab
+    /// Opens the next tab of the last session, or, when they're all done, activates the tab
     /// that was active and opens the files from the command line.
     fn next_restore(&mut self) {
-        while let Some(path) = self.restore.pop_front() {
-            if self.index_of_path(&path).is_none() {
-                self.restoring = Some(path.clone());
-                self.skip_recent.insert(path.clone());
-                self.open_path(path);
-                return;
+        while let Some((tab, active)) = self.restore.pop_front() {
+            match (tab.path, tab.backup) {
+                (Some(path), backup) => match self.index_of_path(&path) {
+                    None => {
+                        self.restoring = Some(Restoring {
+                            path: path.clone(),
+                            backup,
+                            active,
+                        });
+                        self.skip_recent.insert(path.clone());
+                        self.open_path(path);
+                        return;
+                    }
+                    Some(i) if active => self.restore_active = Some(self.tabs[i].id),
+                    Some(_) => {}
+                },
+                (None, Some(backup)) => {
+                    let mut doc = Doc::new(None);
+                    match apply_backup(&mut doc, &backup) {
+                        Ok(()) => {
+                            self.add_tab(doc, 0);
+                            if active {
+                                self.restore_active = Some(self.tab().id);
+                            }
+                        }
+                        Err(e) => self
+                            .errors
+                            .push_back(format!("Couldn't bring back an unsaved tab:\n{e}")),
+                    }
+                }
+                (None, None) => {}
             }
         }
-        if let Some(i) = self
-            .restore_active
-            .take()
-            .and_then(|p| self.index_of_path(&p))
-        {
+        if let Some(i) = self.restore_active.take().and_then(|id| self.index(id)) {
             self.active = i;
         }
         for path in std::mem::take(&mut self.after_restore) {
@@ -603,13 +651,64 @@ impl App {
 
     /// The files open now, for the next start.
     fn session(&self) -> session::Session {
-        session::Session {
-            paths: self
-                .tabs
-                .iter()
-                .filter_map(|t| t.doc.path.clone())
-                .collect(),
-            active: self.tab().doc.path.clone(),
+        let mut session = session::Session::default();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let Some(path) = &tab.doc.path else { continue };
+            if i == self.active {
+                session.active = Some(session.tabs.len());
+            }
+            session.tabs.push(session::SessionTab {
+                path: Some(path.clone()),
+                backup: None,
+            });
+        }
+        session
+    }
+
+    /// The tabs for the next start, unsaved ones included: their text is written to `dir`
+    /// first. Empty untitled tabs and plot tabs are left out.
+    fn back_up(&self, dir: &std::path::Path) -> std::io::Result<session::Session> {
+        let mut session = session::Session::default();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let doc = &tab.doc;
+            let backup = match doc.is_dirty() {
+                true => Some(session::Backup {
+                    file: session::write_backup(
+                        dir,
+                        &format!("{}-{}", std::process::id(), tab.id),
+                        &doc.rope,
+                    )?,
+                    eol: doc.eol,
+                    encoding: doc.encoding,
+                }),
+                false => None,
+            };
+            if doc.path.is_none() && backup.is_none() {
+                continue;
+            }
+            if i == self.active {
+                session.active = Some(session.tabs.len());
+            }
+            session.tabs.push(session::SessionTab {
+                path: doc.path.clone(),
+                backup,
+            });
+        }
+        Ok(session)
+    }
+
+    /// A restored file has its tab: put back its unsaved text, and note if it was active.
+    fn finish_restore(&mut self, restoring: &Restoring) {
+        if let Some(backup) = &restoring.backup
+            && let Err(e) = apply_backup(&mut self.tab_mut().doc, backup)
+        {
+            let name = restoring.path.display();
+            self.errors.push_back(format!(
+                "Couldn't bring back the unsaved changes of {name}:\n{e}"
+            ));
+        }
+        if restoring.active {
+            self.restore_active = Some(self.tab().id);
         }
     }
 
@@ -625,13 +724,28 @@ impl App {
         self.tabs.iter().position(|t| t.id == id)
     }
 
-    /// Opens `doc` in a new tab, or in place of a fresh empty "Untitled" one.
+    /// Opens `doc` in a new tab, or, for a file or restored text, in place of a fresh empty
+    /// "Untitled" one.
     fn add_tab(&mut self, doc: Doc, max_cols: usize) {
-        let untitled = if doc.path.is_none() {
-            self.untitled += 1;
-            self.untitled
-        } else {
-            0
+        let replace = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|t| t.doc.is_pristine() && !t.busy && t.plot.is_none())
+            && (doc.path.is_some() || !doc.is_pristine());
+        let untitled = match (&doc.path, replace) {
+            // Restored text takes the empty tab's number too.
+            (None, true) => self.tabs[self.active].untitled,
+            (None, false) => {
+                self.untitled += 1;
+                self.untitled
+            }
+            (Some(_), _) => {
+                // The number of a replaced empty tab is free again if it was the last one.
+                if replace && self.tabs[self.active].untitled == self.untitled {
+                    self.untitled -= 1;
+                }
+                0
+            }
         };
         let tab = Tab {
             id: self.next_id,
@@ -647,16 +761,11 @@ impl App {
             plot: None,
         };
         self.next_id += 1;
-        match self.tabs.get(self.active) {
-            Some(t)
-                if t.doc.is_pristine() && !t.busy && t.plot.is_none() && tab.doc.path.is_some() =>
-            {
-                self.tabs[self.active] = tab;
-            }
-            _ => {
-                self.tabs.push(tab);
-                self.active = self.tabs.len() - 1;
-            }
+        if replace {
+            self.tabs[self.active] = tab;
+        } else {
+            self.tabs.push(tab);
+            self.active = self.tabs.len() - 1;
         }
     }
 
@@ -896,7 +1005,7 @@ impl App {
                     self.loading -= 1;
                     let create = self.create_missing.remove(&path);
                     let skip_recent = self.skip_recent.remove(&path);
-                    let restored = self.restoring.take_if(|p| *p == path).is_some();
+                    let restored = self.restoring.take_if(|r| r.path == path);
                     match result {
                         Ok(_) | Err(_)
                             if self.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&path)) => {}
@@ -908,6 +1017,9 @@ impl App {
                             }
                             let max_cols = loaded.max_cols;
                             self.add_tab(Doc::from_loaded(loaded), max_cols);
+                            if let Some(r) = &restored {
+                                self.finish_restore(r);
+                            }
                             if let Some((_, line, cols)) =
                                 self.pending_select.take_if(|(p, ..)| *p == path)
                             {
@@ -917,8 +1029,14 @@ impl App {
                         Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                             self.add_tab(Doc::new(Some(path)), 0);
                         }
-                        // A file of the last session that's gone or unreadable: skipped.
-                        Err(_) if restored => {}
+                        // A file of the last session that's gone or unreadable: skipped, unless
+                        // it had unsaved changes; those come back under its name.
+                        Err(_) if restored.is_some() => {
+                            if let Some(r) = restored.as_ref().filter(|r| r.backup.is_some()) {
+                                self.add_tab(Doc::new(Some(path.clone())), 0);
+                                self.finish_restore(r);
+                            }
+                        }
                         Err(e) => {
                             // E.g. a recent file that was deleted or moved since.
                             if e.kind() == std::io::ErrorKind::NotFound {
@@ -928,7 +1046,7 @@ impl App {
                                 .push_back(format!("Couldn't open {}:\n{e}", path.display()));
                         }
                     }
-                    if restored {
+                    if restored.is_some() {
                         self.next_restore();
                     }
                 }
@@ -1429,8 +1547,8 @@ impl App {
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
-        // Restart into an installed update: quit the normal way, asking about unsaved work,
-        // and reopen the files that are open now (quitting closes the tabs one by one).
+        // Restart into an installed update: quit the normal way (unsaved work is kept for the
+        // next start) and reopen the files that are open now.
         if self.updates.show(ctx) {
             self.reopen = self
                 .tabs
@@ -1644,7 +1762,11 @@ impl eframe::App for App {
             instance.stop();
         }
         let session = self.quit_session.take().unwrap_or_else(|| self.session());
-        session::save(&session);
+        if session::save(&session)
+            && let Some(dir) = session::backup_dir()
+        {
+            session::remove_stale_backups(&dir, &session);
+        }
         session::save_window(&self.window);
         self.updates.restart_on_exit(&self.reopen);
     }
@@ -1652,14 +1774,29 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.input(|i| self.window.update(i));
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quit_now
-            && self.tabs.iter().any(|t| t.doc.is_dirty() || t.busy)
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.quitting = true;
-            self.quit_session = Some(self.session());
-            self.closing = self.tabs.iter().map(|t| t.id).collect();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_now {
+            // Unsaved text is kept for the next start, so quitting doesn't ask. If it can't be
+            // written, or a save is still running, quitting asks about each unsaved tab.
+            let unsaved = self.tabs.iter().any(|t| t.doc.is_dirty());
+            let busy = self.tabs.iter().any(|t| t.busy);
+            let kept = match session::backup_dir() {
+                Some(dir) if !busy => self.back_up(&dir).map_err(|e| {
+                    self.errors.push_back(format!(
+                        "Couldn't keep the unsaved changes for the next start:\n{e}"
+                    ));
+                }),
+                _ => Err(()),
+            };
+            match kept {
+                Ok(session) => self.quit_session = Some(session),
+                Err(()) if unsaved || busy => {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    self.quitting = true;
+                    self.quit_session = Some(self.session());
+                    self.closing = self.tabs.iter().map(|t| t.id).collect();
+                }
+                Err(()) => {}
+            }
         }
         self.finished_jobs();
         // Files dropped on the window, on X11 (on Wayland they come as `Done::Open`).
@@ -1936,7 +2073,9 @@ mod tests {
         app.add_tab(Doc::new(Some(PathBuf::from("/tmp/a.json"))), 0);
         assert_eq!(app.tabs.len(), 3);
         assert!(app.tabs.iter().any(|t| t.id == plot_id));
-        assert!(app.session().paths.iter().all(|p| p.ends_with("a.json")));
+        let session = app.session();
+        assert_eq!(session.tabs.len(), 1, "plot tabs aren't kept");
+        assert_eq!(session.tabs[0].path, Some(PathBuf::from("/tmp/a.json")));
     }
 
     #[test]
@@ -2038,6 +2177,86 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A session of files, `active` the index of the active one.
+    fn files(paths: &[&PathBuf], active: usize) -> session::Session {
+        session::Session {
+            tabs: (paths.iter())
+                .map(|p| session::SessionTab {
+                    path: Some(p.to_path_buf()),
+                    backup: None,
+                })
+                .collect(),
+            active: Some(active),
+        }
+    }
+
+    #[test]
+    fn unsaved_tabs_come_back_from_their_backups() {
+        let dir = std::env::temp_dir().join(format!("mi-noter-backup-{}", std::process::id()));
+        let backups = dir.join("backup");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, gone) = (dir.join("a.txt"), dir.join("gone.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&gone, "x\n").unwrap();
+
+        // At quit: a.txt and gone.txt edited, an untitled tab with text (active, CRLF), an
+        // empty one, and a plot tab.
+        let (ctx, mut app) = app_with(files(&[&a, &gone], 0), Vec::new());
+        wait_for_loads(&mut app);
+        app.tabs[0].doc.replace(0..0, "zero\n", EditKind::Typing);
+        app.tabs[1].doc.replace(0..0, "y", EditKind::Typing);
+        app.run(&ctx, Command::New);
+        app.tab_mut().doc.replace(0..0, "draft", EditKind::Typing);
+        LineEnding::Crlf.apply(&mut app.tab_mut().doc);
+        let draft = app.active;
+        app.run(&ctx, Command::New);
+        app.tab_mut().doc.rope = ropey::Rope::from_str("[1, 2]");
+        app.run(&ctx, Command::Plot);
+        let chart = app.plot_dialog.take().unwrap().chart();
+        app.add_chart(chart, None);
+        app.active = draft;
+        let session = app.back_up(&backups).unwrap();
+        assert_eq!(
+            session.tabs.len(),
+            3,
+            "empty untitled and plot tabs aren't kept"
+        );
+        assert_eq!(session.active, Some(2));
+        std::fs::remove_file(&gone).unwrap();
+
+        // The next start: no prompts were needed, nothing is lost.
+        let (ctx, mut app) = app_with(session.clone(), Vec::new());
+        wait_for_loads(&mut app);
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+        let titles: Vec<_> = app.tabs.iter().map(Tab::title).collect();
+        assert_eq!(titles, ["a.txt", "gone.txt", "Untitled 1"]);
+        let texts: Vec<_> = app.tabs.iter().map(|t| t.doc.rope.to_string()).collect();
+        assert_eq!(texts, ["zero\none\n", "yx\n", "draft"]);
+        assert!(
+            app.tabs.iter().all(|t| t.doc.is_dirty()),
+            "all still unsaved"
+        );
+        assert_eq!((app.active, app.tab().doc.eol), (2, LineEnding::Crlf));
+        app.active = 0;
+        app.run(&ctx, Command::Undo);
+        assert_eq!(
+            app.tab().doc.rope,
+            "one\n",
+            "undo goes back to the file on disk"
+        );
+        assert!(!app.tab().doc.is_dirty());
+
+        session::remove_stale_backups(&backups, &session);
+        assert_eq!(
+            std::fs::read_dir(&backups).unwrap().count(),
+            3,
+            "all in use"
+        );
+        session::remove_stale_backups(&backups, &session::Session::default());
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn restores_the_last_session_in_order_skipping_missing_files() {
         let dir = std::env::temp_dir().join(format!("mi-noter-session-{}", std::process::id()));
@@ -2046,10 +2265,7 @@ mod tests {
         for path in [&a, &b, &c] {
             std::fs::write(path, "x").unwrap();
         }
-        let last = session::Session {
-            paths: vec![c.clone(), dir.join("gone.txt"), a.clone(), b.clone()],
-            active: Some(a.clone()),
-        };
+        let last = files(&[&c, &dir.join("gone.txt"), &a, &b], 2);
 
         let (_, mut app) = app_with(last, Vec::new());
         wait_for_loads(&mut app);
@@ -2067,19 +2283,13 @@ mod tests {
         );
         assert_eq!(
             app.session(),
-            session::Session {
-                paths: vec![c.clone(), a.clone(), b.clone()],
-                active: Some(a.clone()),
-            },
+            files(&[&c, &a, &b], 1),
             "what gets saved on quit"
         );
 
         // Started with files: the session, then those files, the last one active; one that's
         // in the session already just becomes active.
-        let last = session::Session {
-            paths: vec![a.clone(), c],
-            active: Some(a.clone()),
-        };
+        let last = files(&[&a, &c], 0);
         let (_, mut app) = app_with(last.clone(), vec![b]);
         wait_for_loads(&mut app);
         let titles: Vec<_> = app.tabs.iter().map(Tab::title).collect();

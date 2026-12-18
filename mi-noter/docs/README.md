@@ -30,8 +30,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     `text/uri-list` and opens the local files in it. That thread waits at most 100 ms at a
     time and is stopped in `on_exit`, before the window and its connection go away; a drag
     source that never sends its list is given up on after 5 s.
-  - ● in the tab and window title marks unsaved changes. Closing a tab or quitting (Ctrl+Q or
-    the window's close button) asks Save / Don't Save / Cancel for each unsaved tab, in turn.
+  - ● in the tab and window title marks unsaved changes. Closing a tab with them asks Save /
+    Don't Save / Cancel. Quitting (Ctrl+Q or the window's close button) doesn't: unsaved work
+    is kept for the next start (see "Last session"). Only if that can't be written, or a
+    save is still running, does quitting ask for each unsaved tab, in turn.
 - **Editor**:
   - Monospace text with a line-number gutter and current-line highlight.
   - Selection with mouse (click, Shift+click, drag with auto-scroll, double click = word,
@@ -165,15 +167,24 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     launch had in `$XDG_ACTIVATION_TOKEN` (set by file managers, launchers, KRunner). Without
     one it asks for a token itself, which KWin refuses (the requester isn't the active
     window), so the window is only highlighted in the task bar.
-- **Last session**: the files open when mi-noter quits (tab order and the active tab) open
+- **Last session**: the tabs open when mi-noter quits (tab order and the active tab) open
   again at the next start. Started with files ("Open with", the command line), those open
   after the session's tabs (one that's among them just becomes active), and the last one is
   active: they wait for the session so the tab order stays as it was. Files are
   restored one after another to keep their order; one that's gone since is skipped
-  quietly; restored files don't reshuffle Open Recent. Untitled tabs and unsaved changes
-  aren't kept (yet). Saved on exit to `$XDG_STATE_HOME/mi-noter/session`, one path per line,
-  `*` before the active one; when quitting asks about unsaved files, the tabs as they were
-  when the quit started.
+  quietly; restored files don't reshuffle Open Recent. Plot tabs and empty untitled tabs
+  aren't kept.
+  - Unsaved work, like Notepad++'s session snapshot: when the window is asked to close, the
+    text of every tab with unsaved changes is written to `$XDG_STATE_HOME/mi-noter/backup/`
+    (UTF-8 as the editor holds it, named `<pid>-<tab id>`) before the window may close. At
+    the next start an untitled tab gets its text back; a file is opened from disk and then
+    gets the backup's text as one edit, so it shows unsaved and Ctrl+Z returns to the file
+    on disk. Its line ending and encoding come back too. A file that's gone since comes back
+    under its name with the unsaved text. Backups no session uses are deleted on exit, once
+    the new session file is written, so a crash after a restore still finds them.
+  - `$XDG_STATE_HOME/mi-noter/session` has one tab per line, `*` before the active one: a
+    file is its path; a tab with unsaved text is `+`, line ending, encoding, backup path and
+    file path (empty for untitled), tab-separated. Session files from before still load.
   - The window's size and whether it was maximized come back too (maximized keeps the size
     from before, for un-maximizing), and on X11 its position: `$XDG_STATE_HOME/mi-noter/window`
     (`width`, `height`, `x`, `y`, `maximized`). The size is egui's viewport size, followed
@@ -194,8 +205,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - the status, a link to the release notes, and Check now when nothing newer is known;
   - **Update to x.y.z** downloads the release, checks its `.sha256`, and replaces the binary
     mi-noter was started from (atomically, like `install.sh`);
-  - **Restart now** quits the normal way (asking about unsaved files) and starts the new
-    version with the files that were open.
+  - **Restart now** quits the normal way (unsaved work is kept) and starts the new version
+    with the tabs that were open.
 - **Settings** (gear icon): theme (System/Light/Dark, System follows the desktop live through
   the XDG portal), font size 8–32, tab width 2/4/8, indent with spaces or tabs, recent files
   (how many Open Recent lists, 0–50; a lower number trims the list right away), check for
@@ -220,7 +231,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 
 | File | Role |
 |---|---|
-| `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, Go to line, path box, settings modal |
+| `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, keeping and restoring unsaved tabs (`back_up`, `apply_backup`), Go to line, path box, settings modal |
 | `wayland.rs` | What winit doesn't do on Wayland, on a thread with the window's connection (`Wayland`): dropped files (`text/uri-list`) and coming to the front (xdg-activation) |
 | `doc.rs` | `Doc`: rope, path, line ending, encoding, read-only reason, selection, undo/redo groups and the saved state |
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
@@ -231,7 +242,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
-| `session.rs` | `Session`: the files open at quit and the active one, read at start and written on exit |
+| `session.rs` | `Session`: the tabs open at quit (files and backups of unsaved text) and the active one, read at start and written on exit; the window's size (`Window`) |
 | `plot.rs` | Plot Data: JSON / JSON lines / CSV into `Table`s with column kinds, ISO times, the dialog (`Dialog` → `Chart`), plot tabs (`PlotTab`, drawn with [`egui_plot`](https://docs.rs/egui_plot)) and the time axis grid |
 | `settings.rs` | `Settings`: load, parse, save |
 
@@ -337,6 +348,9 @@ Also:
   it doesn't read `.gitignore` (it only skips hidden folders).
 - The window's position comes back on X11 only (Wayland doesn't let apps place windows), and
   as saved, so a window last on a monitor that's gone opens off screen there.
+- Unsaved work is only written when quitting, not along the way: a crash or power cut loses
+  it, as before. A file changed by another program while mi-noter was closed gets the
+  unsaved text on top without a warning (Ctrl+Z shows the new version on disk).
 - Plot data: times show in UTC; the data is read on the UI thread (tens of ms for a few MB);
   records holding long arrays make very wide tables; Save as PNG captures what's on screen
   (scrolled-away charts aren't in it).

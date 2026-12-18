@@ -26,6 +26,17 @@ pub fn small_corners(ctx: &egui::Context) {
     });
 }
 
+/// Scroll bars that keep their size and place instead of egui's floating ones, which stay
+/// thin until hovered. As wide as a hovered floating bar.
+pub fn solid_scroll_bars(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 10.0,
+            ..egui::style::ScrollStyle::solid()
+        };
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ThemeChoice {
     /// Follow the desktop, live.

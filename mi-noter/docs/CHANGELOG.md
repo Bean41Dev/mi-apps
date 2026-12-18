@@ -8,6 +8,10 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 - Find in Files: click a file's heading (with − / + in front) to hide or show its results.
 
+### Changed
+
+- Scroll bars keep their full size instead of staying thin until you point at them.
+
 ### Fixed
 
 - Zooming past the smallest or largest text size no longer needs as much zooming back

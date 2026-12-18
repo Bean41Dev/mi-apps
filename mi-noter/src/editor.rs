@@ -177,9 +177,11 @@ pub fn show(
         .ctx()
         .fonts_mut(|f| (f.row_height(font), f.glyph_width(font, ' ')));
     let gutter_w = |n_lines: usize| (n_lines.to_string().len().max(3) as f32 + 1.5) * char_w;
-    // One column spare for the cursor after a full row.
+    // One column spare for the cursor after a full row; a solid vertical scroll bar takes its
+    // own space.
     let wrap = style.wrap.then(|| {
-        let text_w = ui.available_width() - gutter_w(doc.rope.len_lines()) - PAD;
+        let bar = ui.spacing().scroll.allocated_width();
+        let text_w = ui.available_width() - gutter_w(doc.rope.len_lines()) - PAD - bar;
         (text_w / char_w - 1.0).max(1.0) as usize
     });
     let metrics = Metrics {

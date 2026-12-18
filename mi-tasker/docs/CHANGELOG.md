@@ -4,6 +4,10 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ## Unreleased
 
+### Changed
+
+- Scroll bars keep their full size instead of staying thin until you point at them.
+
 ## 0.2.2 (2026-12-17)
 
 ### Changed

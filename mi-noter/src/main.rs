@@ -56,6 +56,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let settings = Settings::load();
             theme::small_corners(&cc.egui_ctx);
+            theme::solid_scroll_bars(&cc.egui_ctx);
             widgets::add_icons(&cc.egui_ctx);
             // Light/Dark apply now; System waits for the portal below (egui's default meanwhile).
             settings.theme.apply(&cc.egui_ctx);

@@ -7,7 +7,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 ### Added
 
 - Code folding: click the ⌄ next to a line number to hide the indented lines below it (code,
-  JSON and any indented text); click › to show them again.
+  JSON and any indented text); click › to show them again. View > Collapse and the keys
+  Ctrl+Alt+Left / Right collapse or expand one level at a time, Ctrl+Alt+Up / Down all.
 
 ## 0.8.0 (2026-12-18)
 

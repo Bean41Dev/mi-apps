@@ -171,30 +171,83 @@ fn update_hidden(rope: &Rope, view: &mut View, tab_width: usize) {
     view.hidden = hidden;
 }
 
-/// Folds the block under `line` or opens it. Carets in the block move to the end of `line`.
+/// Folds the block under `line` or opens it.
 fn toggle_fold(doc: &mut Doc, view: &mut View, line: usize, tab_width: usize) {
-    view.folds_changed = true;
-    if view.folds.remove(&line) {
-        return;
+    if !view.folds.remove(&line) {
+        view.folds.insert(line);
     }
-    let Some(end) = fold_end(&doc.rope, line, tab_width) else {
-        return;
-    };
-    view.folds.insert(line);
+    folds_set(doc, view, tab_width);
+}
+
+/// After the folds changed: carets that are now hidden move to the end of the line whose
+/// fold hides them (rather than opening it again).
+fn folds_set(doc: &mut Doc, view: &mut View, tab_width: usize) {
+    view.folds_changed = true;
+    update_hidden(&doc.rope, view, tab_width);
     let rope = &doc.rope;
-    let line_end = rope.line_to_char(line) + line_text(rope, line).len_chars();
-    let inside = |at: usize| (line + 1..=end).contains(&rope.char_to_line(at));
+    let out = |at: usize| {
+        let line = rope.char_to_line(at);
+        let i = view.hidden.partition_point(|r| r.end <= line);
+        let fold = view.hidden.get(i).filter(|r| r.start <= line)?.start - 1;
+        Some(rope.line_to_char(fold) + line_text(rope, fold).len_chars())
+    };
     let (sels, main) = all(doc);
-    if sels.iter().any(|s| inside(s.head)) {
+    if sels.iter().any(|s| out(s.head).is_some()) {
         let mut moved: Vec<Selection> = (sels.into_iter())
-            .map(|s| match inside(s.head) {
-                true => Selection::cursor(line_end),
-                false => s,
-            })
+            .map(|s| out(s.head).map_or(s, Selection::cursor))
             .collect();
         let main = moved.remove(main);
         doc.set_carets(main, moved);
     }
+}
+
+/// Every foldable block: its first line and its last (see `fold_end`), in order.
+fn blocks(rope: &Rope, tab_width: usize) -> Vec<(usize, usize)> {
+    (0..rope.len_lines())
+        .filter(|&line| foldable(rope, line, tab_width))
+        .filter_map(|line| Some((line, fold_end(rope, line, tab_width)?)))
+        .collect()
+}
+
+/// Folds one level more, from the deepest: every open block on screen whose blocks inside
+/// are all folded (or that has none).
+pub fn fold_level(doc: &mut Doc, view: &mut View, tab_width: usize) {
+    let blocks = blocks(&doc.rope, tab_width);
+    let ready: Vec<usize> = (blocks.iter().enumerate())
+        .filter(|(_, (line, _))| !view.folds.contains(line) && !view.is_hidden(*line))
+        .filter(|(i, (_, end))| {
+            let inner = blocks[i + 1..].iter().take_while(|(l, _)| l <= end);
+            inner.clone().all(|(l, _)| view.folds.contains(l))
+        })
+        .map(|(_, (line, _))| *line)
+        .collect();
+    view.folds.extend(ready);
+    folds_set(doc, view, tab_width);
+}
+
+/// Opens one level, from the outermost: the folds on screen. Folds inside them stay.
+pub fn unfold_level(doc: &mut Doc, view: &mut View, tab_width: usize) {
+    let shown: Vec<usize> = (view.folds.iter())
+        .copied()
+        .filter(|&line| !view.is_hidden(line))
+        .collect();
+    for line in shown {
+        view.folds.remove(&line);
+    }
+    folds_set(doc, view, tab_width);
+}
+
+pub fn fold_all(doc: &mut Doc, view: &mut View, tab_width: usize) {
+    view.folds = blocks(&doc.rope, tab_width)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    folds_set(doc, view, tab_width);
+}
+
+pub fn unfold_all(doc: &mut Doc, view: &mut View, tab_width: usize) {
+    view.folds.clear();
+    folds_set(doc, view, tab_width);
 }
 
 /// Catches up with changes to the text (from the editor or elsewhere: find bar, reload), to
@@ -2022,6 +2075,41 @@ mod tests {
         assert!(!foldable(&r, 2, 4), "a blank line doesn't fold");
         assert_eq!(fold_end(&r, 7, 4), Some(8), "to the end of the text");
         assert_eq!(fold_end(&r, 8, 4), None);
+    }
+
+    #[test]
+    fn folding_by_levels_starts_deepest_and_opening_outermost() {
+        // Blocks at lines 0 (two levels deep), 1, 5 (one level, a leaf).
+        let text = "a {\n  b {\n    c\n  }\n}\nd {\n  e\n}\n";
+        let mut d = Doc::new(None);
+        d.rope = rope(text);
+        d.select(Selection::cursor(text.find('c').unwrap()));
+        let mut v = View::default();
+        let folds = |v: &View| v.folds.iter().copied().collect::<Vec<_>>();
+
+        fold_level(&mut d, &mut v, 4);
+        assert_eq!(folds(&v), [1, 5], "the innermost blocks first");
+        assert_eq!(
+            d.rope.char_to_line(d.sel.head),
+            1,
+            "the caret out of the folded block"
+        );
+        fold_level(&mut d, &mut v, 4);
+        assert_eq!(folds(&v), [0, 1, 5], "then the block around them");
+        fold_level(&mut d, &mut v, 4);
+        assert_eq!(folds(&v), [0, 1, 5], "nothing more to fold");
+
+        unfold_level(&mut d, &mut v, 4);
+        assert_eq!(
+            folds(&v),
+            [1],
+            "the folds on screen open; the one inside stays"
+        );
+        unfold_all(&mut d, &mut v, 4);
+        assert!(v.folds.is_empty());
+        fold_all(&mut d, &mut v, 4);
+        assert_eq!(folds(&v), [0, 1, 5]);
+        assert_eq!(v.hidden, [1..4, 6..7]);
     }
 
     #[test]

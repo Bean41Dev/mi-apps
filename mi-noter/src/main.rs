@@ -146,14 +146,25 @@ enum Command {
     Tail,
     /// Turn View > Word Wrap on or off, for all tabs.
     WordWrap,
+    /// Fold one level more, from the deepest blocks.
+    FoldLevel,
+    /// Open one level, from the outermost folds.
+    UnfoldLevel,
+    FoldAll,
+    UnfoldAll,
 }
 
 const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+const CMD_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
 
 /// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
 /// variants come first. Undo, clipboard and Select All are keys of the editor itself.
-const SHORTCUTS: [(Modifiers, Key, Command); 20] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 24] = [
+    (CMD_ALT, Key::ArrowLeft, Command::FoldLevel),
+    (CMD_ALT, Key::ArrowRight, Command::UnfoldLevel),
+    (CMD_ALT, Key::ArrowUp, Command::FoldAll),
+    (CMD_ALT, Key::ArrowDown, Command::UnfoldAll),
     (CMD_SHIFT, Key::S, Command::SaveAs),
     (CMD_SHIFT, Key::F, Command::FindInFiles),
     (CMD_SHIFT, Key::Tab, Command::PreviousTab),
@@ -963,6 +974,18 @@ impl App {
                 // Keep the cursor in view: the lines above it change height.
                 self.tab_mut().view.reveal();
             }
+            Command::FoldLevel | Command::UnfoldLevel | Command::FoldAll | Command::UnfoldAll => {
+                let tab_width = self.settings.tab_width;
+                let tab = &mut self.tabs[self.active];
+                let fold = match command {
+                    Command::FoldLevel => editor::fold_level,
+                    Command::UnfoldLevel => editor::unfold_level,
+                    Command::FoldAll => editor::fold_all,
+                    _ => editor::unfold_all,
+                };
+                fold(&mut tab.doc, &mut tab.view, tab_width);
+                tab.view.reveal();
+            }
             Command::Tail => {
                 let tab = self.tab_mut();
                 tab.tail = !tab.tail;
@@ -1046,6 +1069,22 @@ impl App {
                 item(ui, "Reset Zoom", "Ctrl+0", Command::ZoomReset);
                 ui.separator();
                 ui.checkbox(&mut wrap, "Word Wrap");
+                ui.menu_button("Collapse", |ui| {
+                    item(
+                        ui,
+                        "Collapse One Level",
+                        "Ctrl+Alt+Left",
+                        Command::FoldLevel,
+                    );
+                    item(
+                        ui,
+                        "Expand One Level",
+                        "Ctrl+Alt+Right",
+                        Command::UnfoldLevel,
+                    );
+                    item(ui, "Collapse All", "Ctrl+Alt+Up", Command::FoldAll);
+                    item(ui, "Expand All", "Ctrl+Alt+Down", Command::UnfoldAll);
+                });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {

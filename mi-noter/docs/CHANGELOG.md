@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.14.0 (2026-12-18)
+
 ### Added
 
 - Plot data (Tools > Plot Data… or the chart button): chart JSON, JSON lines or CSV from the

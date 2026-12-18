@@ -1182,6 +1182,8 @@ impl App {
     fn status_bar(&self, ui: &mut egui::Ui) -> bool {
         let doc = &self.tab().doc;
         let mut go_to_line = false;
+        // Plain labels: an arrow over them, not a text cursor.
+        ui.style_mut().interaction.selectable_labels = false;
         ui.horizontal(|ui| {
             let (line, col) = editor::line_col(doc);
             let lines = doc.rope.len_lines();
@@ -1841,7 +1843,8 @@ mod tests {
     }
 
     impl Frames {
-        fn run(&mut self, app: &mut App, events: Vec<egui::Event>) {
+        /// One frame; what it asks of the platform (the pointer's shape…).
+        fn run(&mut self, app: &mut App, events: Vec<egui::Event>) -> egui::PlatformOutput {
             self.time += 0.05;
             let input = egui::RawInput {
                 events,
@@ -1858,6 +1861,7 @@ mod tests {
                 .run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
             // No renderer here to take the font atlas.
             out.textures_delta.clear();
+            out.platform_output
         }
 
         fn click(&mut self, app: &mut App, pos: egui::Pos2) {
@@ -1940,6 +1944,17 @@ mod tests {
         // The status bar's first item, at the bottom left of the 1000×680 window.
         frames.click(&mut app, egui::pos2(40.0, 668.0));
         assert!(app.goto.is_some());
+    }
+
+    #[test]
+    fn the_status_bar_shows_an_arrow_not_a_text_cursor() {
+        let (ctx, mut app) = app();
+        let mut frames = Frames { ctx, time: 0.0 };
+        frames.run(&mut app, vec![]);
+        // "Plain text", at the bottom right.
+        let over_label = egui::pos2(960.0, 668.0);
+        let out = frames.run(&mut app, vec![egui::Event::PointerMoved(over_label)]);
+        assert_eq!(out.cursor_icon, egui::CursorIcon::Default);
     }
 
     #[test]

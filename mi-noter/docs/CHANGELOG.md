@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.13.0 (2026-12-18)
+
 ### Added
 
 - Show whitespace (the ¶ button, or View > Show Whitespace): spaces as dots, tabs as

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use eframe::egui;
+use mi_kit::widgets::icon;
 use regex::bytes::Regex;
 
 use crate::find::Query;
@@ -342,8 +343,11 @@ pub struct FindInFiles {
     /// The folder the results are for, to show paths relative to it.
     root: PathBuf,
     results: Vec<FileHits>,
-    /// The list's rows: (file, None) for a file's heading, (file, Some(hit)) for a line.
+    /// The list's rows: (file, None) for a file's heading, (file, Some(hit)) for a line; a
+    /// collapsed file has only its heading.
     rows: Vec<(usize, Option<usize>)>,
+    /// Per file in `results`: its lines are hidden.
+    collapsed: Vec<bool>,
 }
 
 impl FindInFiles {
@@ -365,6 +369,7 @@ impl FindInFiles {
         self.search = None;
         self.results.clear();
         self.rows.clear();
+        self.collapsed.clear();
         self.error = None;
         let root = PathBuf::from(self.folder.trim());
         if !root.is_dir() {
@@ -409,7 +414,21 @@ impl FindInFiles {
             self.rows
                 .extend((0..file.hits.len()).map(|h| (index, Some(h))));
             self.results.push(file);
+            self.collapsed.push(false);
         }
+    }
+
+    /// Hides or shows the lines of file `f` (an index in `results`).
+    fn toggle(&mut self, f: usize) {
+        // Rows are in file order: its heading, then its lines if shown.
+        let at = self.rows.partition_point(|&(file, _)| file < f) + 1;
+        let n = self.results[f].hits.len();
+        if self.collapsed[f] {
+            self.rows.splice(at..at, (0..n).map(|h| (f, Some(h))));
+        } else {
+            self.rows.drain(at..at + n);
+        }
+        self.collapsed[f] = !self.collapsed[f];
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Action {
@@ -521,7 +540,7 @@ impl FindInFiles {
     }
 
     /// The results, only the rows on screen drawn. A click asks to open that match.
-    fn results_list(&self, ui: &mut egui::Ui) -> Option<Action> {
+    fn results_list(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
         let mut clicked = None;
         let mono = egui::TextStyle::Monospace.resolve(ui.style());
@@ -531,6 +550,7 @@ impl FindInFiles {
         let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&mono, ' '));
         // Columns for the line's text, after the line number ("    42  ").
         let cols = ((ui.available_width() / char_w) as usize).saturating_sub(8);
+        let mut toggle = None;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
             ui,
             row_h,
@@ -543,9 +563,22 @@ impl FindInFiles {
                             let rel = file.path.strip_prefix(&self.root).unwrap_or(&file.path);
                             let mut job = egui::text::LayoutJob::default();
                             let format = |color| egui::TextFormat::simple(body.clone(), color);
+                            let sign = match self.collapsed[f] {
+                                true => icon::PLUS_SQUARE,
+                                false => icon::MINUS_SQUARE,
+                            };
+                            job.append(&format!("{sign} "), 0.0, format(weak));
                             job.append(&rel.display().to_string(), 0.0, format(text_color));
                             job.append(&format!("  {}", file.hits.len()), 0.0, format(weak));
-                            ui.add(egui::Label::new(job).truncate());
+                            let label =
+                                egui::Label::new(job).truncate().sense(egui::Sense::click());
+                            let response = ui.add(label);
+                            if response.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if response.clicked() {
+                                toggle = Some(f);
+                            }
                         }
                         Some(h) => {
                             let hit = &file.hits[h];
@@ -565,6 +598,9 @@ impl FindInFiles {
                 }
             },
         );
+        if let Some(f) = toggle {
+            self.toggle(f);
+        }
         clicked
     }
 }
@@ -675,6 +711,48 @@ mod tests {
         assert_eq!(hit.ranges[0], 1000..1006, "the real column, for opening it");
         let shown = &hit.text[hit.ranges[0].start - hit.cut..];
         assert!(shown.starts_with("needle"));
+    }
+
+    #[test]
+    fn a_file_collapses_to_its_heading_and_expands_again() {
+        let hits = |n: usize| FileHits {
+            path: PathBuf::from("f"),
+            hits: (0..n)
+                .map(|line| Hit {
+                    line,
+                    text: String::new(),
+                    cut: 0,
+                    ranges: vec![Range { start: 0, end: 1 }],
+                })
+                .collect(),
+        };
+        let mut panel = FindInFiles::default();
+        for n in [2, 3, 1] {
+            panel.rows.push((panel.results.len(), None));
+            panel
+                .rows
+                .extend((0..n).map(|h| (panel.results.len(), Some(h))));
+            panel.results.push(hits(n));
+            panel.collapsed.push(false);
+        }
+        let all = panel.rows.clone();
+        panel.toggle(1);
+        assert_eq!(
+            panel.rows,
+            [
+                (0, None),
+                (0, Some(0)),
+                (0, Some(1)),
+                (1, None),
+                (2, None),
+                (2, Some(0))
+            ]
+        );
+        panel.toggle(0);
+        assert_eq!(panel.rows, [(0, None), (1, None), (2, None), (2, Some(0))]);
+        panel.toggle(1);
+        panel.toggle(0);
+        assert_eq!(panel.rows, all, "expanded again, in order");
     }
 
     #[test]

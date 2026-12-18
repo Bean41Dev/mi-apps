@@ -4,6 +4,10 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Find in Files: click a file's heading (with − / + in front) to hide or show its results.
+
 ### Fixed
 
 - Zooming past the smallest or largest text size no longer needs as much zooming back

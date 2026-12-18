@@ -27,7 +27,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 ## Next (notes of 2026-12-18)
 
 - [ ] Code folding: collapse blocks of code and JSON.
-- [ ] Find in Files: collapse the results per file.
+- [x] Find in Files: collapse the results per file.
 - [ ] Find bar: buttons to copy the matches, and to copy the lines with a match; maybe the
       same for Find in Files results.
 - [ ] Status bar: total lines next to the line (`Ln 12/340, Col 5`); clicking it opens Go to

@@ -87,7 +87,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - Searches the files on disk (not unsaved changes in open tabs), skipping hidden folders
     (`.git`…), symlinked folders, binary files (a NUL in the first 8000 bytes) and files over
     256 MB. Files that aren't UTF-8 are searched too.
-  - Results stream in while it runs, grouped by file with the matches highlighted. A line
+  - Results stream in while it runs, grouped by file with the matches highlighted. Clicking
+    a file's heading (⊟ / ⊞ in front) hides or shows its lines; a new search shows all. A line
     whose first match lies beyond the panel's width is shown from shortly before it, with
     "…" in front (lines over 300 chars are stored cut around it). Stop cancels; it stops by
     itself at 100,000 matches.

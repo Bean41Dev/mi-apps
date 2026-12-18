@@ -146,6 +146,8 @@ enum Command {
     Tail,
     /// Turn View > Word Wrap on or off, for all tabs.
     WordWrap,
+    /// Turn View > Show Whitespace on or off, for all tabs.
+    Whitespace,
     /// Save with these line endings from now on.
     LineEndings(LineEnding),
     /// Save in this encoding from now on.
@@ -1010,6 +1012,10 @@ impl App {
                 // Keep the cursor in view: the lines above it change height.
                 self.tab_mut().view.reveal();
             }
+            Command::Whitespace => {
+                self.settings.show_whitespace = !self.settings.show_whitespace;
+                self.settings.save();
+            }
             Command::LineEndings(eol) => eol.apply(&mut self.tab_mut().doc),
             Command::Encoding(encoding) => encoding.apply(&mut self.tab_mut().doc),
             Command::FoldLevel | Command::UnfoldLevel | Command::FoldAll | Command::UnfoldAll => {
@@ -1056,6 +1062,7 @@ impl App {
     fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut command = None;
         let mut wrap = self.settings.word_wrap;
+        let mut whitespace = self.settings.show_whitespace;
         let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Command| {
             if ui
                 .add(egui::Button::new(label).shortcut_text(keys))
@@ -1107,6 +1114,7 @@ impl App {
                 item(ui, "Reset Zoom", "Ctrl+0", Command::ZoomReset);
                 ui.separator();
                 ui.checkbox(&mut wrap, "Word Wrap");
+                ui.checkbox(&mut whitespace, "Show Whitespace");
                 ui.menu_button("Collapse", |ui| {
                     item(
                         ui,
@@ -1133,6 +1141,9 @@ impl App {
         });
         if wrap != self.settings.word_wrap {
             command = Some(Command::WordWrap);
+        }
+        if whitespace != self.settings.show_whitespace {
+            command = Some(Command::Whitespace);
         }
         command
     }
@@ -1176,6 +1187,16 @@ impl App {
                 true,
                 on,
                 Command::WordWrap,
+            );
+            let on = Some(self.settings.show_whitespace);
+            let whitespace = "Show whitespace";
+            button(
+                ui,
+                icon::PARAGRAPH,
+                whitespace,
+                true,
+                on,
+                Command::Whitespace,
             );
             let (enabled, on) = (doc.path.is_some(), Some(tab.tail));
             button(ui, icon::QUEUE, "Tail file", enabled, on, Command::Tail);
@@ -1634,6 +1655,7 @@ impl eframe::App for App {
             tab_width: self.settings.tab_width,
             insert_spaces: self.settings.insert_spaces,
             wrap: self.settings.word_wrap,
+            whitespace: self.settings.show_whitespace,
         };
         let tab = &mut self.tabs[self.active];
         // Save As may have given it another kind of file.
@@ -1704,6 +1726,7 @@ mod tests {
             check_updates: false,
             recent_files: 20,
             word_wrap: false,
+            show_whitespace: false,
         };
         // Never checks for updates: tests stay off the network.
         let updates = Updates::new("mi-noter", "0.0.0");

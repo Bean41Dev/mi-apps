@@ -23,8 +23,8 @@ stays responsive while you edit them.
   `$1` groups in replacements, all matches highlighted, replace one or all.
 - **Find in files** (Ctrl+Shift+F): search a folder, optionally only files like `*.rs`;
   results stream in grouped by file, and a click opens the file at the match.
-- **Go to line** (Ctrl+G), **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0) and **word wrap**
-  (View menu).
+- **Go to line** (Ctrl+G), **zoom** (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0), **word wrap**
+  and **show whitespace** (spaces, tabs and line endings; View menu).
 - **Several carets**: Ctrl+click adds one, Ctrl+Shift+click puts one on each line down (or
   up) to the click; typing and deleting happen at all of them, Esc goes back to one.
 - **Keeps your files as they were**: LF or CRLF line endings, the encoding (UTF-8 with or

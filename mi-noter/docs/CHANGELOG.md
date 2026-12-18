@@ -4,6 +4,11 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Show whitespace (the ¶ button, or View > Show Whitespace): spaces as dots, tabs as
+  arrows, and `LF`/`CRLF` at the end of each line.
+
 ## 0.12.0 (2026-12-18)
 
 ### Added

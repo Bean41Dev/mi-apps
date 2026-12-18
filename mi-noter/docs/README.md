@@ -14,9 +14,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     shortcuts; Save is greyed out when there's nothing to save). Double-clicking the empty
     space next to the tabs also makes a new file. The icons, and the gear, are from
     [Phosphor](https://phosphoricons.com) (Regular), through `mi_kit::widgets::icon`.
-  - After a separator, Word Wrap (an arrow turning back), the same setting as View > Word
-    Wrap. Toggles like it (and Aa, W, .* in the find bars) are filled in the hover grey while
-    on; the selection blue is kept for choosing one of several (tabs, settings).
+  - After a separator, Word Wrap (an arrow turning back) and Show Whitespace (¶), the same
+    settings as in the View menu. Toggles like these (and Aa, W, .* in the find bars) are
+    filled in the hover grey while on; the selection blue is kept for choosing one of
+    several (tabs, settings).
   - Then Tail (Phosphor's queue icon) follows the end of the file as it
     grows, like `tail -f`: on, it jumps to the end, and every reload (see "Files changed by
     other programs") jumps there again. It's per tab: the button shows pressed only on tabs
@@ -83,6 +84,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     after it). Each line's width is kept too (it doesn't depend on the window), so a new
     window width or zoom only wraps the lines wider than the window: resizing costs about
     as much as without wrap.
+  - Show whitespace (View > Show Whitespace or the ¶ button, saved, for all tabs): spaces
+    as faint dots, tabs as arrows to the tab stop, and a small `LF`/`CRLF` tag after each
+    line that has a line ending: the one saving writes, so a mixed file shows its new one.
+    Only the lines on screen are drawn.
 - **Find and replace** (Ctrl+F / Ctrl+H, a bar at the bottom):
   - Match case, whole word, regular expression ([`regex`](https://docs.rs/regex) syntax,
     `^`/`$` match at line breaks, `$1`/`${name}` in the replacement).

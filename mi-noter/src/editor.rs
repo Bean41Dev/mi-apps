@@ -25,6 +25,8 @@ pub struct Style {
     pub insert_spaces: bool,
     /// Wrap long lines at the window's width.
     pub wrap: bool,
+    /// Draw spaces, tabs and line endings (View > Show Whitespace).
+    pub whitespace: bool,
 }
 
 /// Per-tab editor state that isn't part of the document.
@@ -554,6 +556,49 @@ pub fn show(
                     }
                 }
                 painter.galley(top, laid.galley.clone(), text_color);
+                if style.whitespace {
+                    let weak = visuals.weak_text_color();
+                    let (ink, stroke) = (weak.gamma_multiply(0.6), (1.0, weak.gamma_multiply(0.6)));
+                    let mut d = 0;
+                    for c in text.chars() {
+                        let n = match c {
+                            '\t' => style.tab_width - d % style.tab_width,
+                            _ => 1,
+                        };
+                        if c == ' ' || c == '\t' {
+                            let p = top + laid.pos_display(d);
+                            if !style.wrap && p.x > clip.max.x {
+                                break;
+                            }
+                            let mid = p.y + row_h / 2.0;
+                            if c == ' ' {
+                                painter.circle_filled(pos2(p.x + char_w / 2.0, mid), 1.2, ink);
+                            } else {
+                                // To the tab stop, or the row's end when the tab is wrapped.
+                                let row = ((p.y - top.y) / row_h).round() as usize;
+                                let row_end = top.x + laid.galley.rows[row].rect().max.x;
+                                let x1 = (p.x + n as f32 * char_w).min(row_end) - char_w * 0.2;
+                                let tip = pos2(x1, mid);
+                                let h = (row_h * 0.15).min(x1 - p.x);
+                                painter.line_segment([pos2(p.x + char_w * 0.2, mid), tip], stroke);
+                                painter.line_segment([tip, pos2(x1 - h, mid - h)], stroke);
+                                painter.line_segment([tip, pos2(x1 - h, mid + h)], stroke);
+                            }
+                        }
+                        d += n;
+                    }
+                    // What saving writes after the line; the last line has none.
+                    if line + 1 < doc.rope.len_lines() && !view.folds.contains(&line) {
+                        let last = laid.galley.rows.last().map_or(Rect::ZERO, |r| r.rect());
+                        let tag_font = FontId::monospace(font.size * 0.7);
+                        let tag = painter.layout_no_wrap(doc.eol.label().into(), tag_font, weak);
+                        let y = top.y + last.min.y + (row_h - tag.size().y) / 2.0;
+                        let at = pos2(top.x + last.max.x + char_w * 0.5, y);
+                        let r = Rect::from_min_size(at, tag.size()).expand2(vec2(2.0, 0.0));
+                        painter.rect_filled(r, 2.0, visuals.widgets.inactive.weak_bg_fill);
+                        painter.galley(at, tag, weak);
+                    }
+                }
                 if view.folds.contains(&line) {
                     // "…" after the text: there's more.
                     let last = laid.galley.rows.last().map_or(Rect::ZERO, |r| r.rect());
@@ -654,7 +699,11 @@ struct Laid {
 impl Laid {
     /// Where char `col` of `line` is drawn, from the line's top left.
     fn pos(&self, line: RopeSlice, col: usize, tab_width: usize) -> egui::Vec2 {
-        let d = display_col(line, col, tab_width);
+        self.pos_display(display_col(line, col, tab_width))
+    }
+
+    /// Where display column `d` (tabs expanded) is drawn, from the line's top left.
+    fn pos_display(&self, d: usize) -> egui::Vec2 {
         let g = d + self.breaks.partition_point(|&b| b <= d);
         self.galley.pos_from_cursor(CCursor::new(g)).min.to_vec2()
     }
@@ -1725,6 +1774,7 @@ mod tests {
             tab_width: 4,
             insert_spaces,
             wrap: false,
+            whitespace: false,
         }
     }
 
@@ -1778,6 +1828,7 @@ mod tests {
         view: View,
         time: f64,
         wrap: bool,
+        whitespace: bool,
     }
 
     impl Harness {
@@ -1788,6 +1839,7 @@ mod tests {
                 view: View::default(),
                 time: 0.0,
                 wrap: false,
+                whitespace: false,
             };
             h.ctx.memory_mut(|m| m.request_focus(Self::id()));
             h.frame(vec![]);
@@ -1810,6 +1862,7 @@ mod tests {
             let (doc, view) = (&mut self.doc, &mut self.view);
             let style = Style {
                 wrap: self.wrap,
+                whitespace: self.whitespace,
                 ..style(true)
             };
             let mut out = self.ctx.run_ui(input, |ui| {
@@ -2307,5 +2360,42 @@ mod tests {
             "after text: one char"
         );
         assert_eq!(backspace_width(&r, 6, &style(false)), 1);
+    }
+
+    #[test]
+    fn show_whitespace_marks_spaces_tabs_and_line_ends() {
+        fn collect(
+            shape: &egui::Shape,
+            dots: &mut usize,
+            segs: &mut usize,
+            tags: &mut Vec<String>,
+        ) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, dots, segs, tags)),
+                egui::Shape::Circle(_) => *dots += 1,
+                egui::Shape::LineSegment { .. } => *segs += 1,
+                egui::Shape::Text(t) if matches!(t.galley.text(), "LF" | "CRLF") => {
+                    tags.push(t.galley.text().to_owned())
+                }
+                _ => {}
+            }
+        }
+        let count = |h: &mut Harness| {
+            let (mut dots, mut segs, mut tags) = (0, 0, Vec::new());
+            for s in h.frame(vec![]).shapes {
+                collect(&s.shape, &mut dots, &mut segs, &mut tags);
+            }
+            (dots, segs, tags)
+        };
+        let mut h = Harness::new();
+        h.doc.rope = rope("a b\tc\nd e");
+        assert_eq!(count(&mut h), (0, 0, vec![]), "off: no marks");
+        h.whitespace = true;
+        let (dots, segs, tags) = count(&mut h);
+        assert_eq!(dots, 2, "one dot per space");
+        assert_eq!(segs, 3, "one arrow (shaft and two head strokes) per tab");
+        assert_eq!(tags, ["LF"], "the last line has no line ending");
+        h.doc.eol = crate::doc::LineEnding::Crlf;
+        assert_eq!(count(&mut h).2, ["CRLF"], "shows what saving writes");
     }
 }

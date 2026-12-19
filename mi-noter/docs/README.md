@@ -64,6 +64,10 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     caret that goes into it (Right from the line's end, find, Go to line) opens it, and so
     does an edit of the folded line. Folding with carets in the block moves them to the end
     of the folded line. Folds are per tab and not remembered.
+  - Change bars next to the line numbers show what differs from the file as last opened or
+    saved: green for added lines, blue for changed ones, a small red triangle where lines
+    were deleted. They go when saving or undoing back to the saved text. Only on files (not
+    untitled tabs); worked out with the compare diff while there are unsaved changes only.
   - View > Collapse, also by keys: Alt+Shift+Left collapses one level more, from the deepest
     (every open block whose blocks inside are all collapsed, or that has none);
     Alt+Shift+Right expands one level, from the outermost (the collapsed blocks on screen;

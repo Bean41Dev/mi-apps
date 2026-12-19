@@ -64,6 +64,19 @@ pub struct View {
     pub scroll_to: Option<egui::Vec2>,
     /// Where it's scrolled to, as of the last frame.
     pub offset: egui::Vec2,
+    /// The change bars, and the text version they're of.
+    pub changes: Changes,
+    changes_of: Option<u64>,
+}
+
+/// What changed since the file was last read or saved, for the bars next to the line
+/// numbers.
+#[derive(Default)]
+pub struct Changes {
+    /// Lines added or changed, by line, with their bar's colour.
+    pub lines: Vec<(Range<usize>, Color32)>,
+    /// Lines were deleted before these (a line past the last one: at the end), in order.
+    pub deleted: Vec<usize>,
 }
 
 /// How a compare pane marks its differences.
@@ -399,6 +412,11 @@ fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
 /// Space between the line numbers and the text.
 const PAD: f32 = 8.0;
 
+/// The change bars' colours: lines added, changed, and where lines were deleted.
+pub const ADDED: Color32 = Color32::from_rgb(80, 170, 80);
+pub const CHANGED: Color32 = Color32::from_rgb(70, 130, 220);
+const DELETED: Color32 = Color32::from_rgb(220, 80, 80);
+
 /// `id` is the editor's (one for all tabs, so the focus stays when switching); `tab` keeps
 /// each tab's scroll position apart.
 pub fn show(
@@ -446,6 +464,16 @@ pub fn show(
             on_event(ui, doc, view, style, &metrics, &event);
             sync(doc, view, wrap, style.tab_width);
         }
+    }
+
+    // Only while there are unsaved changes, so saved files (and tailed logs) cost nothing.
+    // A compare pane has its own marks; untitled text would be all new.
+    if view.diff.is_some() || doc.path.is_none() || !doc.is_dirty() {
+        view.changes = Changes::default();
+        view.changes_of = None;
+    } else if view.changes_of != Some(doc.version) {
+        view.changes = crate::compare::changes(&doc.saved_text, &doc.rope);
+        view.changes_of = Some(doc.version);
     }
 
     let n_lines = doc.rope.len_lines();
@@ -725,9 +753,36 @@ pub fn show(
         painter.rect_filled(gutter, 0.0, visuals.panel_fill);
         let weak = visuals.weak_text_color();
         let marker_font = FontId::proportional(font.size * 0.85);
+        // The change bars, at the left of the fold markers' column.
+        let bar_x = gutter.max.x - marker_w;
+        let changes = &view.changes;
+        let from = changes.deleted.partition_point(|&d| d < first);
+        for &line in changes.deleted[from..].iter().take_while(|&&d| d <= end) {
+            // A small red triangle on the border where the lines were.
+            let y = rect.min.y + view.line_row(line.min(n_lines)) as f32 * row_h;
+            let h = row_h * 0.25;
+            let points = vec![
+                pos2(bar_x, y - h),
+                pos2(bar_x + h * 1.2, y),
+                pos2(bar_x, y + h),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                DELETED,
+                egui::Stroke::NONE,
+            ));
+        }
         for line in (first..end).filter(|&l| !view.is_hidden(l)) {
             let color = if line == head_line { text_color } else { weak };
             let y = line_y(view, line);
+            let i = changes.lines.partition_point(|(r, _)| r.end <= line);
+            if let Some((r, bar)) = changes.lines.get(i)
+                && r.start <= line
+            {
+                let rows = view.line_row(line + 1) - view.line_row(line);
+                let size = vec2(3.0, rows as f32 * row_h);
+                painter.rect_filled(Rect::from_min_size(pos2(bar_x, y), size), 0.0, *bar);
+            }
             let pos = pos2(gutter.max.x - marker_w - char_w * 0.5, y);
             painter.text(pos, Align2::RIGHT_TOP, line + 1, font.clone(), color);
             let marker = if view.folds.contains(&line) {

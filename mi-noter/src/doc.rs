@@ -182,6 +182,8 @@ pub struct Doc {
     /// The file on disk as last read or saved; a different stamp means another program
     /// changed it.
     pub disk: Option<Stamp>,
+    /// The text as last read or saved: what the change bars compare with.
+    pub saved_text: Rope,
 }
 
 impl Doc {
@@ -203,12 +205,15 @@ impl Doc {
             changed: None,
             changed_from: 0,
             disk: None,
+            saved_text: Rope::new(),
         }
     }
 
     pub fn from_loaded(loaded: Loaded) -> Self {
+        let rope = Rope::from_str(&loaded.text);
         Self {
-            rope: Rope::from_str(&loaded.text),
+            saved_text: rope.clone(),
+            rope,
             eol: loaded.eol,
             mixed_eol: loaded.mixed_eol,
             encoding: loaded.encoding,
@@ -240,7 +245,7 @@ impl Doc {
         self.encoding = loaded.encoding;
         self.read_only = loaded.read_only;
         self.disk = loaded.stamp;
-        self.mark_saved(self.state());
+        self.mark_saved(self.state(), self.rope.clone());
     }
 
     /// Unsaved until the next save, whatever undo does: e.g. its file was deleted.
@@ -258,8 +263,10 @@ impl Doc {
         self.undo.last().map(|g| g.id)
     }
 
-    pub fn mark_saved(&mut self, state: Option<u64>) {
+    /// `text`: the text saved, which edits made while saving don't change.
+    pub fn mark_saved(&mut self, state: Option<u64>, text: Rope) {
         self.saved = state;
+        self.saved_text = text;
     }
 
     pub fn len_chars(&self) -> usize {
@@ -703,7 +710,7 @@ mod tests {
         assert!(!d.is_dirty());
         type_text(&mut d, "ab");
         assert!(d.is_dirty());
-        d.mark_saved(d.state());
+        d.mark_saved(d.state(), d.rope.clone());
         assert!(!d.is_dirty());
         type_text(&mut d, "c");
         assert!(

@@ -9,6 +9,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 - Compare (Tools > Compare With… or the columns button): click another tab to see both side
   by side, the different lines marked and the same ones lined up, scrolling together. You
   can edit both sides there; Ctrl+S saves the side you're in.
+- Change bars next to the line numbers: green for lines added, blue for lines changed, a red
+  mark where lines were deleted since the file was opened or saved.
 
 ## 0.14.0 (2026-12-18)
 

@@ -1249,6 +1249,7 @@ impl App {
                     tab,
                     path,
                     state,
+                    text,
                     result,
                     stamp,
                 } => {
@@ -1257,7 +1258,7 @@ impl App {
                     tab.busy = false;
                     match result {
                         Ok(()) if tab.doc.path.as_ref() == Some(&path) => {
-                            tab.doc.mark_saved(state);
+                            tab.doc.mark_saved(state, text);
                             // Our own save: not a change by another program.
                             tab.doc.disk = stamp;
                             tab.disk_notice = None;
@@ -2812,8 +2813,13 @@ mod tests {
         app.open_path(a.clone());
         app.open_path(b.clone());
         wait_for_loads(&mut app);
-        let (a_id, b_id) = (app.tabs[0].id, app.tabs[1].id);
-        app.active = 0;
+        // The two loads may finish in either order.
+        let by_name = |app: &App, name| app.tabs.iter().position(|t| t.title() == name).unwrap();
+        let (a_id, b_id) = (
+            app.tabs[by_name(&app, "a.txt")].id,
+            app.tabs[by_name(&app, "b.txt")].id,
+        );
+        app.active = by_name(&app, "a.txt");
         let mut frames = Frames { ctx, time: 0.0 };
         frames.run(&mut app, vec![]);
         app.run(&frames.ctx.clone(), Command::Compare);
@@ -2867,6 +2873,39 @@ mod tests {
         let saved = std::fs::read_to_string(&b).unwrap();
         assert!(saved.contains('x') && saved != other.concat());
         assert_eq!(std::fs::read_to_string(&a).unwrap(), lines.concat());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn change_bars_show_unsaved_lines_until_saved() {
+        let (ctx, mut app) = app();
+        let dir = std::env::temp_dir().join(format!("mi-noter-bars-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        app.open_path(path.clone());
+        wait_for_loads(&mut app);
+        let mut frames = Frames { ctx, time: 0.0 };
+        let bars = |app: &App| {
+            let c = &app.tab().view.changes;
+            (c.lines.clone(), c.deleted.clone())
+        };
+        frames.run(&mut app, vec![]);
+        assert_eq!(bars(&app), (vec![], vec![]), "a file as read: no bars");
+
+        app.tab_mut().doc.replace(4..7, "TWO", EditKind::Other);
+        frames.run(&mut app, vec![]);
+        assert_eq!(bars(&app), (vec![(1..2, editor::CHANGED)], vec![]));
+
+        app.run(&frames.ctx.clone(), Command::Save);
+        wait_until(&mut app, |app| !app.tab().doc.is_dirty());
+        frames.run(&mut app, vec![]);
+        assert_eq!(bars(&app), (vec![], vec![]), "saved: no bars");
+
+        // Changes since that save only: line 1 is the saved "TWO" now.
+        app.tab_mut().doc.replace(0..4, "", EditKind::Other);
+        frames.run(&mut app, vec![]);
+        assert_eq!(bars(&app), (vec![], vec![0]), "one line deleted at the top");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

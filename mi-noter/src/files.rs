@@ -69,8 +69,9 @@ pub enum Done {
     Saved {
         tab: u64,
         path: PathBuf,
-        /// `Doc::state` when the save started.
+        /// `Doc::state` when the save started, and the text saved.
         state: Option<u64>,
+        text: Rope,
         result: io::Result<()>,
         /// The file as saved, so the watcher doesn't take our own save for someone else's.
         stamp: Option<Stamp>,
@@ -187,6 +188,7 @@ impl Jobs {
                 tab,
                 path,
                 state,
+                text: rope,
             }
         });
     }

@@ -169,6 +169,24 @@ fn diff(a: &Rope, b: &Rope) -> ([Diff; 2], usize) {
     ([left, right], differences)
 }
 
+/// The lines of `now` added or changed since `base`, and where lines were deleted.
+pub fn changes(base: &Rope, now: &Rope) -> editor::Changes {
+    let ([_, now_side], _) = diff(base, now);
+    let bar = |c| {
+        if c == ADDED {
+            editor::ADDED
+        } else {
+            editor::CHANGED
+        }
+    };
+    editor::Changes {
+        lines: (now_side.lines.into_iter())
+            .map(|(lines, c)| (lines, bar(c)))
+            .collect(),
+        deleted: now_side.pad.into_iter().map(|(line, _)| line).collect(),
+    }
+}
+
 /// The lines of `rope` without their line breaks.
 fn lines(rope: &Rope) -> Vec<RopeSlice<'_>> {
     rope.lines().map(editor::trim_eol).collect()
@@ -230,6 +248,21 @@ mod tests {
 
         let ([left, right], n) = diff(&a, &a.clone());
         assert_eq!((n, left.lines.len(), right.pad.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn changes_are_what_differs_from_the_saved_text() {
+        let base = Rope::from_str("one\ntwo\nthree\nfour\n");
+        let now = Rope::from_str("one\nTWO\nnew\nthree\n");
+        let c = changes(&base, &now);
+        let kinds: Vec<_> = (c.lines.iter())
+            .map(|(r, color)| (r.clone(), *color == editor::ADDED))
+            .collect();
+        // "two" changed (and "new" with it, one block), "four" deleted before the last line.
+        assert_eq!(kinds, vec![(1..3, false)]);
+        assert_eq!(c.deleted, vec![4]);
+        let c = changes(&base, &Rope::from_str("zero\none\ntwo\nthree\nfour\n"));
+        assert_eq!((c.lines, c.deleted), (vec![(0..1, editor::ADDED)], vec![]));
     }
 
     #[test]

@@ -4,6 +4,8 @@ User-visible changes to mi-painter. Versions are tagged `mi-painter-v<version>`.
 
 ## Unreleased
 
+## 0.1.0 (2026-12-19)
+
 ### Added
 
 - The first version: pencil, brush, eraser, line, rectangle, ellipse, fill and colour picker

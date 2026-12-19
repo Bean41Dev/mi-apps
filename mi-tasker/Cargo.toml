@@ -1,6 +1,6 @@
 [package]
 name = "mi-tasker"
-version = "0.2.3"
+version = "0.2.4"
 description = "A fast, native task manager for Linux: usage graphs, processes, startup apps, services and disk space"
 readme = "README.md"
 keywords = ["task-manager", "system-monitor", "linux", "egui", "systemd"]

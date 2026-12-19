@@ -4,6 +4,8 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ## Unreleased
 
+## 0.2.4 (2026-12-19)
+
 ### Fixed
 
 - No longer freezes at start (for up to 25 s, or until killed) when the desktop's portal

@@ -1,0 +1,1345 @@
+//! mi-painter: a simple paint program. One picture per window.
+
+mod canvas;
+mod doc;
+mod draw;
+mod files;
+mod history;
+mod picture;
+mod settings;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, PointerButton, ViewportCommand};
+use mi_kit::launch::run_in_background;
+use mi_kit::theme::{self, ThemeChoice};
+use mi_kit::update::Updates;
+use mi_kit::wayland;
+use mi_kit::widgets::{self, icon};
+
+use canvas::{Canvas, Input, Overlay};
+use doc::{Doc, Options, Tool};
+use draw::ShapeFill;
+use files::{Done, Jobs, Pick};
+use picture::{CLEAR, Picture, Rgba, WHITE};
+use settings::Settings;
+
+fn main() -> eframe::Result {
+    let paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter_map(|p| std::path::absolute(p).ok())
+        .collect();
+    if run_in_background() {
+        return Ok(());
+    }
+    // One picture per window: the others get windows of their own.
+    let mut paths = paths.into_iter();
+    let first = paths.next();
+    paths.for_each(open_window);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("mi-painter")
+            .with_app_id("mi-painter")
+            .with_inner_size([1100.0, 760.0])
+            .with_min_inner_size([640.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "mi-painter",
+        options,
+        Box::new(|cc| {
+            let settings = Settings::load();
+            theme::small_corners(&cc.egui_ctx);
+            theme::solid_scroll_bars(&cc.egui_ctx);
+            widgets::add_icons(&cc.egui_ctx);
+            settings.theme.apply(&cc.egui_ctx);
+            theme::follow_system(&cc.egui_ctx, Arc::clone(&settings.theme));
+            // Ctrl+plus/minus zoom the picture, not the whole window.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            let updates = Updates::new("mi-painter", env!("CARGO_PKG_VERSION"));
+            if settings.check_updates {
+                updates.check(&cc.egui_ctx);
+            }
+            let mut app = App::new(cc.egui_ctx.clone(), settings, updates);
+            let sender = app.jobs.sender();
+            app.wayland = wayland::start(cc, "mi-painter", move |paths| {
+                let _ = sender.send(Done::Dropped(paths));
+            });
+            if let Some(path) = first {
+                app.jobs.load(path);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+/// Opens `path` in a new mi-painter window.
+fn open_window(path: PathBuf) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Deselect,
+    Delete,
+    Crop,
+    Resize,
+    CanvasSize,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
+    Fit,
+    Grid,
+    Tool(Tool),
+    SwapColors,
+    Bigger,
+    Smaller,
+}
+
+const CMD: Modifiers = Modifiers::COMMAND;
+const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+/// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
+/// variants come first. Copy, cut and paste come as clipboard events.
+const SHORTCUTS: [(Modifiers, Key, Command); 19] = [
+    (CMD_SHIFT, Key::S, Command::SaveAs),
+    (CMD_SHIFT, Key::Z, Command::Redo),
+    (CMD_SHIFT, Key::X, Command::Crop),
+    (CMD_SHIFT, Key::R, Command::CanvasSize),
+    (CMD, Key::N, Command::New),
+    (CMD, Key::O, Command::Open),
+    (CMD, Key::S, Command::Save),
+    (CMD, Key::Q, Command::Quit),
+    (CMD, Key::Z, Command::Undo),
+    (CMD, Key::Y, Command::Redo),
+    (CMD, Key::A, Command::SelectAll),
+    (CMD, Key::D, Command::Deselect),
+    (CMD, Key::R, Command::Resize),
+    (CMD, Key::Plus, Command::ZoomIn),
+    (CMD, Key::Equals, Command::ZoomIn),
+    (CMD, Key::Minus, Command::ZoomOut),
+    (CMD, Key::Num0, Command::ActualSize),
+    (CMD, Key::B, Command::Fit),
+    (Modifiers::NONE, Key::Delete, Command::Delete),
+];
+
+/// Single keys, only while nothing takes typing.
+const KEYS: [(Key, Command); 12] = [
+    (Key::S, Command::Tool(Tool::Select)),
+    (Key::P, Command::Tool(Tool::Pencil)),
+    (Key::B, Command::Tool(Tool::Brush)),
+    (Key::E, Command::Tool(Tool::Eraser)),
+    (Key::L, Command::Tool(Tool::Line)),
+    (Key::R, Command::Tool(Tool::Rectangle)),
+    (Key::O, Command::Tool(Tool::Ellipse)),
+    (Key::F, Command::Tool(Tool::Fill)),
+    (Key::K, Command::Tool(Tool::Picker)),
+    (Key::X, Command::SwapColors),
+    (Key::CloseBracket, Command::Bigger),
+    (Key::OpenBracket, Command::Smaller),
+];
+
+/// The tools in the tool strip: icon, name, key.
+const TOOLS: [(Tool, &str, &str, &str); 9] = [
+    (Tool::Select, icon::SELECTION, "Select", "S"),
+    (Tool::Pencil, icon::PENCIL_SIMPLE, "Pencil", "P"),
+    (Tool::Brush, icon::PAINT_BRUSH, "Brush", "B"),
+    (Tool::Eraser, icon::ERASER, "Eraser", "E"),
+    (Tool::Line, icon::LINE_SEGMENT, "Line", "L"),
+    (Tool::Rectangle, icon::RECTANGLE, "Rectangle", "R"),
+    (Tool::Ellipse, icon::CIRCLE, "Ellipse", "O"),
+    (Tool::Fill, icon::PAINT_BUCKET, "Fill", "F"),
+    (Tool::Picker, icon::EYEDROPPER, "Colour picker", "K"),
+];
+
+/// The palette under the picture: left click picks the primary colour, right the secondary.
+const PALETTE: [Rgba; 28] = [
+    [0, 0, 0, 255],
+    [64, 64, 64, 255],
+    [128, 128, 128, 255],
+    [136, 0, 21, 255],
+    [237, 28, 36, 255],
+    [255, 127, 39, 255],
+    [255, 242, 0, 255],
+    [34, 177, 76, 255],
+    [0, 162, 232, 255],
+    [63, 72, 204, 255],
+    [163, 73, 164, 255],
+    [120, 72, 40, 255],
+    [0, 80, 60, 255],
+    [0, 0, 0, 0],
+    [255, 255, 255, 255],
+    [195, 195, 195, 255],
+    [220, 220, 220, 255],
+    [185, 122, 87, 255],
+    [255, 174, 201, 255],
+    [255, 201, 14, 255],
+    [239, 228, 176, 255],
+    [181, 230, 29, 255],
+    [153, 217, 234, 255],
+    [112, 146, 190, 255],
+    [200, 191, 231, 255],
+    [250, 210, 170, 255],
+    [140, 220, 190, 255],
+    [255, 255, 255, 128],
+];
+
+/// What to do once unsaved changes are saved or let go.
+#[derive(Clone, Debug)]
+enum After {
+    Quit,
+    New,
+    Open,
+    Load(PathBuf),
+}
+
+/// How a dialog was answered: its main button, its other one ("Don't Save"), or Cancel.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Ok,
+    Other,
+    Cancel,
+}
+
+enum Dialog {
+    New {
+        w: usize,
+        h: usize,
+        transparent: bool,
+    },
+    Resize {
+        w: usize,
+        h: usize,
+        keep_ratio: bool,
+    },
+    CanvasSize {
+        w: usize,
+        h: usize,
+        /// Where the picture goes: 0..3 across, 0..3 down.
+        anchor: (usize, usize),
+    },
+    Jpeg(PathBuf),
+    Unsaved(After),
+    /// A pasted image bigger than the picture.
+    TooBig(Picture),
+    /// No file dialog: type the path.
+    PathBox(Pick, String),
+}
+
+struct App {
+    ctx: egui::Context,
+    doc: Doc,
+    canvas: Canvas,
+    tool: Tool,
+    opts: Options,
+    /// Primary (left button) and secondary (right button).
+    colors: [Rgba; 2],
+    /// Which button pressed the gesture being dragged.
+    button: PointerButton,
+    grid: bool,
+    jobs: Jobs,
+    settings: Settings,
+    settings_open: bool,
+    updates: Updates,
+    wayland: Option<wayland::Wayland>,
+    dialog: Option<Dialog>,
+    errors: Vec<String>,
+    /// Waiting for a save to finish, then this.
+    after_save: Option<After>,
+    jpeg_quality: u8,
+    /// Closing is allowed (unsaved changes were dealt with).
+    quitting: bool,
+    window_title: String,
+}
+
+impl App {
+    fn new(ctx: egui::Context, settings: Settings, updates: Updates) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            doc: Doc::new(Picture::new(800, 600, WHITE), None),
+            canvas: Canvas::new(),
+            tool: Tool::Brush,
+            opts: Options::default(),
+            colors: [[0, 0, 0, 255], WHITE],
+            button: PointerButton::Primary,
+            grid: false,
+            jobs: Jobs::new(ctx),
+            settings,
+            settings_open: false,
+            updates,
+            wayland: None,
+            dialog: None,
+            errors: Vec::new(),
+            after_save: None,
+            jpeg_quality: 90,
+            quitting: false,
+            window_title: String::new(),
+        }
+    }
+
+    fn title(&self) -> String {
+        match &self.doc.path {
+            Some(p) => p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            None => "Untitled".into(),
+        }
+    }
+
+    /// Does `after` now, or first asks what to do with unsaved changes.
+    fn guard(&mut self, after: After) {
+        if self.doc.is_dirty() {
+            self.dialog = Some(Dialog::Unsaved(after));
+        } else {
+            self.proceed(after);
+        }
+    }
+
+    fn proceed(&mut self, after: After) {
+        match after {
+            After::Quit => {
+                self.quitting = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            After::New => {
+                let (w, h) = (self.doc.pic.w, self.doc.pic.h);
+                self.dialog = Some(Dialog::New {
+                    w,
+                    h,
+                    transparent: false,
+                });
+            }
+            After::Open => {
+                let folder = self.folder();
+                self.jobs.pick(Pick::Open, folder, String::new());
+            }
+            After::Load(path) => self.jobs.load(path),
+        }
+    }
+
+    /// Where file dialogs start: the picture's folder.
+    fn folder(&self) -> Option<PathBuf> {
+        self.doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent().map(PathBuf::from))
+    }
+
+    fn open_doc(&mut self, pic: Picture, path: Option<PathBuf>) {
+        self.doc = Doc::new(pic, path);
+        self.canvas.reset();
+    }
+
+    fn save(&mut self, save_as: bool) {
+        self.doc.commit();
+        match (&self.doc.path, save_as) {
+            (Some(path), false) if files::format_of(path).is_some() => self.save_to(path.clone()),
+            _ => {
+                let name = match &self.doc.path {
+                    Some(p) => p
+                        .with_extension("png")
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned()),
+                    None => None,
+                };
+                let name = name.unwrap_or_else(|| "Untitled.png".into());
+                let folder = self.folder();
+                self.jobs.pick(Pick::SaveAs, folder, name);
+            }
+        }
+    }
+
+    /// Saves to `path`, asking the quality first for JPEG.
+    fn save_to(&mut self, path: PathBuf) {
+        match files::format_of(&path) {
+            Some(files::Format::Jpeg) => self.dialog = Some(Dialog::Jpeg(path)),
+            _ => self.write(path),
+        }
+    }
+
+    fn write(&mut self, path: PathBuf) {
+        let state = self.doc.history.steps();
+        self.jobs
+            .save(path, self.doc.pic.clone(), self.jpeg_quality, state);
+    }
+
+    /// A save failed or was cancelled: whatever was to follow doesn't.
+    fn cancel_after(&mut self) {
+        if matches!(self.after_save.take(), Some(After::Quit)) {
+            self.updates.cancel_restart();
+        }
+    }
+
+    fn finished_jobs(&mut self) {
+        while let Some(done) = self.jobs.try_recv() {
+            match done {
+                Done::Loaded { path, result } => match result {
+                    Ok(pic) => self.open_doc(pic, Some(path)),
+                    Err(e) => self
+                        .errors
+                        .push(format!("Couldn't open {}:\n{e}", path.display())),
+                },
+                Done::Saved {
+                    path,
+                    state,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        self.doc.path = Some(path);
+                        self.doc.history.mark_saved_at(state);
+                        if let Some(after) = self.after_save.take() {
+                            self.proceed(after);
+                        }
+                    }
+                    Err(e) => {
+                        self.errors
+                            .push(format!("Couldn't save {}:\n{e}", path.display()));
+                        self.cancel_after();
+                    }
+                },
+                Done::Picked { pick, result } => match result {
+                    Ok(Some(paths)) => self.picked(pick, paths),
+                    Ok(None) => {
+                        if pick == Pick::SaveAs {
+                            self.cancel_after();
+                        }
+                    }
+                    Err(_) => {
+                        let text = self.folder().map(|f| f.join("")).unwrap_or_default();
+                        self.dialog = Some(Dialog::PathBox(pick, text.display().to_string()));
+                    }
+                },
+                Done::Dropped(paths) => self.open_paths(paths),
+            }
+        }
+    }
+
+    fn picked(&mut self, pick: Pick, paths: Vec<PathBuf>) {
+        match pick {
+            Pick::Open => self.open_paths(paths),
+            Pick::SaveAs => {
+                let Some(mut path) = paths.into_iter().next() else {
+                    return;
+                };
+                // No extension, or one we can't write: PNG.
+                if files::format_of(&path).is_none() {
+                    let mut name = path.file_name().unwrap_or_default().to_os_string();
+                    name.push(".png");
+                    path.set_file_name(name);
+                }
+                self.save_to(path);
+            }
+        }
+    }
+
+    /// The first in this window, the others in new ones.
+    fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut paths = paths.into_iter();
+        if let Some(first) = paths.next() {
+            self.guard(After::Load(first));
+        }
+        paths.for_each(open_window);
+    }
+
+    fn set_tool(&mut self, tool: Tool) {
+        if tool != Tool::Select {
+            self.doc.commit();
+        }
+        self.tool = tool;
+    }
+
+    fn run(&mut self, ctx: &egui::Context, command: Command) {
+        match command {
+            Command::New => self.guard(After::New),
+            Command::Open => self.guard(After::Open),
+            Command::Save => self.save(false),
+            Command::SaveAs => self.save(true),
+            Command::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Command::Undo => self.doc.undo(),
+            Command::Redo => self.doc.redo(),
+            Command::Copy | Command::Cut => {
+                let pic = self.doc.copy();
+                ctx.copy_image(pic.color_image(pic.area()));
+                if command == Command::Cut {
+                    self.doc.delete();
+                }
+            }
+            Command::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Command::SelectAll => {
+                self.set_tool(Tool::Select);
+                self.doc.select_all();
+            }
+            Command::Deselect => self.doc.deselect(),
+            Command::Delete => self.doc.delete(),
+            Command::Crop => self.doc.crop_to_selection(),
+            Command::Resize => {
+                let (w, h) = (self.doc.pic.w, self.doc.pic.h);
+                self.dialog = Some(Dialog::Resize {
+                    w,
+                    h,
+                    keep_ratio: true,
+                });
+            }
+            Command::CanvasSize => {
+                let (w, h) = (self.doc.pic.w, self.doc.pic.h);
+                self.dialog = Some(Dialog::CanvasSize {
+                    w,
+                    h,
+                    anchor: (1, 1),
+                });
+            }
+            Command::ZoomIn => self.canvas.zoom_in(true),
+            Command::ZoomOut => self.canvas.zoom_in(false),
+            Command::ActualSize => self.canvas.actual_size(),
+            Command::Fit => self.canvas.fit(),
+            Command::Grid => self.grid = !self.grid,
+            Command::Tool(tool) => self.set_tool(tool),
+            Command::SwapColors => self.colors.swap(0, 1),
+            Command::Bigger => self.opts.size = (self.opts.size + 1.0).min(500.0),
+            Command::Smaller => self.opts.size = (self.opts.size - 1.0).max(1.0),
+        }
+    }
+
+    /// A pasted image: floating at the top left of the view, ready to drag into place.
+    fn paste(&mut self, pic: Picture) {
+        self.doc.commit();
+        if pic.w > self.doc.pic.w || pic.h > self.doc.pic.h {
+            self.dialog = Some(Dialog::TooBig(pic));
+            return;
+        }
+        let (x, y) = self.canvas.visible_origin();
+        let (x, y) = (
+            x.min((self.doc.pic.w - pic.w) as isize),
+            y.min((self.doc.pic.h - pic.h) as isize),
+        );
+        self.set_tool(Tool::Select);
+        self.doc.paste(pic, x, y);
+    }
+
+    fn modal_open(&self) -> bool {
+        self.dialog.is_some()
+            || !self.errors.is_empty()
+            || self.settings_open
+            || self.updates.is_open()
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut command = None;
+        let mut grid = self.grid;
+        let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Command| {
+            if ui
+                .add(egui::Button::new(label).shortcut_text(keys))
+                .clicked()
+            {
+                command = Some(c);
+            }
+        };
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                item(ui, "New…", "Ctrl+N", Command::New);
+                item(ui, "Open…", "Ctrl+O", Command::Open);
+                item(ui, "Save", "Ctrl+S", Command::Save);
+                item(ui, "Save As…", "Ctrl+Shift+S", Command::SaveAs);
+                ui.separator();
+                item(ui, "Quit", "Ctrl+Q", Command::Quit);
+            });
+            ui.menu_button("Edit", |ui| {
+                item(ui, "Undo", "Ctrl+Z", Command::Undo);
+                item(ui, "Redo", "Ctrl+Y", Command::Redo);
+                ui.separator();
+                item(ui, "Cut", "Ctrl+X", Command::Cut);
+                item(ui, "Copy", "Ctrl+C", Command::Copy);
+                item(ui, "Paste", "Ctrl+V", Command::Paste);
+                item(ui, "Erase Selection", "Delete", Command::Delete);
+                ui.separator();
+                item(ui, "Select All", "Ctrl+A", Command::SelectAll);
+                item(ui, "Deselect", "Ctrl+D", Command::Deselect);
+            });
+            ui.menu_button("View", |ui| {
+                item(ui, "Zoom In", "Ctrl++", Command::ZoomIn);
+                item(ui, "Zoom Out", "Ctrl+-", Command::ZoomOut);
+                item(ui, "Actual Size", "Ctrl+0", Command::ActualSize);
+                item(ui, "Fit to Window", "Ctrl+B", Command::Fit);
+                ui.separator();
+                ui.checkbox(&mut grid, "Pixel Grid");
+            });
+            ui.menu_button("Image", |ui| {
+                item(ui, "Crop to Selection", "Ctrl+Shift+X", Command::Crop);
+                item(ui, "Resize…", "Ctrl+R", Command::Resize);
+                item(ui, "Canvas Size…", "Ctrl+Shift+R", Command::CanvasSize);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
+                    self.settings_open = true;
+                }
+                self.updates.version_label(ui);
+            });
+        });
+        if grid != self.grid {
+            command = Some(Command::Grid);
+        }
+        command
+    }
+
+    /// File and history buttons, then the current tool's options.
+    fn toolbar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut command = None;
+        let doc = &self.doc;
+        let (can_save, can_undo, can_redo) = (
+            doc.is_dirty(),
+            doc.history.can_undo(),
+            doc.history.can_redo(),
+        );
+        ui.horizontal(|ui| {
+            let mut button = |ui: &mut egui::Ui, glyph, hint: &str, enabled, c| {
+                let text = egui::RichText::new(glyph).size(16.0);
+                let b = egui::Button::new(text).frame_when_inactive(false);
+                if ui.add_enabled(enabled, b).on_hover_text(hint).clicked() {
+                    command = Some(c);
+                }
+            };
+            button(ui, icon::FILE_PLUS, "New (Ctrl+N)", true, Command::New);
+            button(ui, icon::FOLDER_OPEN, "Open (Ctrl+O)", true, Command::Open);
+            button(
+                ui,
+                icon::FLOPPY_DISK,
+                "Save (Ctrl+S)",
+                can_save,
+                Command::Save,
+            );
+            ui.separator();
+            button(
+                ui,
+                icon::ARROW_COUNTER_CLOCKWISE,
+                "Undo (Ctrl+Z)",
+                can_undo,
+                Command::Undo,
+            );
+            button(
+                ui,
+                icon::ARROW_CLOCKWISE,
+                "Redo (Ctrl+Y)",
+                can_redo,
+                Command::Redo,
+            );
+            ui.separator();
+            self.tool_options(ui);
+        });
+        command
+    }
+
+    fn tool_options(&mut self, ui: &mut egui::Ui) {
+        let o = &mut self.opts;
+        let sized = matches!(
+            self.tool,
+            Tool::Brush | Tool::Eraser | Tool::Line | Tool::Rectangle | Tool::Ellipse
+        );
+        if sized {
+            ui.label("Size");
+            ui.add(
+                egui::DragValue::new(&mut o.size)
+                    .range(1.0..=500.0)
+                    .speed(0.2)
+                    .suffix(" px"),
+            )
+            .on_hover_text("Smaller and bigger: [ and ]");
+            ui.checkbox(&mut o.smooth, "Smooth edges");
+        }
+        match self.tool {
+            Tool::Rectangle | Tool::Ellipse => {
+                ui.separator();
+                for (fill, label, hint) in [
+                    (
+                        ShapeFill::Outline,
+                        "Outline",
+                        "The outline in the colour of the button",
+                    ),
+                    (
+                        ShapeFill::Filled,
+                        "Filled",
+                        "Filled with the colour of the button",
+                    ),
+                    (
+                        ShapeFill::Both,
+                        "Both",
+                        "The outline in the colour of the button, filled with the other colour",
+                    ),
+                ] {
+                    ui.selectable_value(&mut o.fill, fill, label)
+                        .on_hover_text(hint);
+                }
+            }
+            Tool::Fill => {
+                ui.label("Tolerance");
+                ui.add(egui::Slider::new(&mut o.tolerance, 0..=100).suffix(" %"));
+            }
+            Tool::Pencil => {
+                ui.weak("One pixel in exactly the colour");
+            }
+            Tool::Picker => {
+                ui.weak("Click: primary colour; right-click: secondary");
+            }
+            Tool::Select => {
+                ui.weak("Drag to select; drag inside the selection to move it (with Ctrl: a copy)");
+            }
+            Tool::Brush | Tool::Eraser | Tool::Line => {}
+        }
+        if self.tool == Tool::Line {
+            ui.weak("Shift: 15° steps");
+        } else if matches!(self.tool, Tool::Rectangle | Tool::Ellipse) {
+            ui.weak("Shift: square / circle");
+        }
+    }
+
+    /// The tools, and the primary and secondary colour.
+    fn tool_strip(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut command = None;
+        ui.add_space(6.0);
+        for (tool, glyph, name, key) in TOOLS {
+            let text = egui::RichText::new(glyph).size(20.0);
+            let b =
+                egui::Button::selectable(self.tool == tool, text).min_size(egui::vec2(36.0, 32.0));
+            if ui.add(b).on_hover_text(format!("{name} ({key})")).clicked() {
+                command = Some(Command::Tool(tool));
+            }
+        }
+        ui.add_space(12.0);
+        for (i, name) in [
+            "Primary colour (left button)",
+            "Secondary colour (right button)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let [r, g, b, a] = self.colors[i];
+            let mut c = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            let picked = egui::color_picker::color_edit_button_srgba(
+                ui,
+                &mut c,
+                egui::color_picker::Alpha::OnlyBlend,
+            )
+            .on_hover_text(name);
+            if picked.changed() {
+                self.colors[i] = c.to_srgba_unmultiplied();
+            }
+        }
+        if ui
+            .add(egui::Button::new(icon::ARROWS_LEFT_RIGHT).frame_when_inactive(false))
+            .on_hover_text("Swap colours (X)")
+            .clicked()
+        {
+            command = Some(Command::SwapColors);
+        }
+        command
+    }
+
+    fn palette(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(18.0, 18.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+            ui.vertical(|ui| {
+                for row in PALETTE.chunks(14) {
+                    ui.horizontal(|ui| {
+                        for &c in row {
+                            let (rect, response) =
+                                ui.allocate_exact_size(size, egui::Sense::click());
+                            let [r, g, b, a] = c;
+                            let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                            egui::color_picker::show_color_at(ui.painter(), color, rect);
+                            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+                            ui.painter()
+                                .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+                            let response = response.on_hover_text(match a {
+                                0 => "Transparent".to_owned(),
+                                255 => format!("#{r:02X}{g:02X}{b:02X}"),
+                                _ => format!(
+                                    "#{r:02X}{g:02X}{b:02X}, {} % opaque",
+                                    a as u32 * 100 / 255
+                                ),
+                            });
+                            if response.clicked() {
+                                self.colors[0] = c;
+                            }
+                            if response.secondary_clicked() {
+                                self.colors[1] = c;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.horizontal(|ui| {
+            let mut parts = Vec::new();
+            if let Some(p) = self.canvas.hover {
+                parts.push(format!("{}, {}", p.x.floor(), p.y.floor()));
+            }
+            if let Some((_, _, w, h)) = self.doc.selection() {
+                parts.push(format!("Selection {w} × {h}"));
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                ui.label(part);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(format!("{:.0} %", self.canvas.zoom * 100.0));
+                ui.separator();
+                ui.label(format!("{} × {}", self.doc.pic.w, self.doc.pic.h));
+            });
+        });
+    }
+
+    /// Pointer input from the canvas to the document.
+    fn canvas_input(&mut self, inputs: Vec<Input>) {
+        for input in inputs {
+            match input {
+                Input::Press(p, button, modifiers) => {
+                    self.button = button;
+                    let i = usize::from(button == PointerButton::Secondary);
+                    let colors = [self.colors[i], self.colors[1 - i]];
+                    if let Some(c) =
+                        self.doc
+                            .press(self.tool, self.opts, p, colors, modifiers.command)
+                    {
+                        self.colors[i] = c;
+                    }
+                }
+                Input::Drag(p, modifiers) => self.doc.drag(p, modifiers.shift),
+                Input::Release(p) => self.doc.release(p),
+            }
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.updates.show(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if self.settings_open {
+            self.settings_open = settings_modal(ctx, &mut self.settings, &self.updates);
+        }
+        if let Some(error) = self.errors.first() {
+            let modal = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(error);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.button("OK").clicked()
+                })
+                .inner
+            });
+            if modal.inner || modal.should_close() {
+                self.errors.remove(0);
+            }
+            return;
+        }
+        let title = self.title();
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let mut answer = None;
+        let id = egui::Id::unique("dialog");
+        let modal = egui::Modal::new(id).show(ctx, |ui| {
+            ui.set_min_width(300.0);
+            // Right to left: Cancel, then the other answer (if any), then the main one.
+            let mut buttons = |ui: &mut egui::Ui, ok: &str, other: Option<&str>| {
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(Answer::Cancel);
+                    }
+                    if let Some(other) = other
+                        && ui.button(other).clicked()
+                    {
+                        answer = Some(Answer::Other);
+                    }
+                    if ui.button(ok).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                        answer = Some(Answer::Ok);
+                    }
+                });
+            };
+            match dialog {
+                Dialog::New { w, h, transparent } => {
+                    ui.strong("New picture");
+                    size_fields(ui, w, h, None);
+                    ui.horizontal(|ui| {
+                        ui.label("Background");
+                        ui.selectable_value(transparent, false, "White");
+                        ui.selectable_value(transparent, true, "Transparent");
+                    });
+                    buttons(ui, "Create", None);
+                }
+                Dialog::Resize { w, h, keep_ratio } => {
+                    ui.strong("Resize picture");
+                    ui.weak("Scales the whole picture.");
+                    let ratio = keep_ratio.then_some(self.doc.pic.w as f32 / self.doc.pic.h as f32);
+                    size_fields(ui, w, h, ratio);
+                    ui.checkbox(keep_ratio, "Keep proportions");
+                    buttons(ui, "Resize", None);
+                }
+                Dialog::CanvasSize { w, h, anchor } => {
+                    ui.strong("Canvas size");
+                    ui.weak(
+                        "Adds transparent space or cuts off the edges; the picture isn't scaled.",
+                    );
+                    size_fields(ui, w, h, None);
+                    ui.horizontal(|ui| {
+                        ui.label("Picture at");
+                        egui::Grid::new("anchor")
+                            .spacing([2.0, 2.0])
+                            .show(ui, |ui| {
+                                for y in 0..3 {
+                                    for x in 0..3 {
+                                        let on = *anchor == (x, y);
+                                        let b = egui::Button::new(if on { "●" } else { "" })
+                                            .selected(on)
+                                            .min_size(egui::vec2(22.0, 22.0));
+                                        if ui.add(b).clicked() {
+                                            *anchor = (x, y);
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    buttons(ui, "OK", None);
+                }
+                Dialog::Jpeg(path) => {
+                    ui.strong(format!(
+                        "Save {} as JPEG",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    ui.add(egui::Slider::new(&mut self.jpeg_quality, 1..=100).text("Quality"));
+                    if self.doc.pic.has_transparency() {
+                        ui.weak("JPEG has no transparency: transparent parts become white.");
+                    }
+                    buttons(ui, "Save", None);
+                }
+                Dialog::Unsaved(_) => {
+                    ui.strong(format!("Save changes to {title}?"));
+                    ui.label("Your changes are lost if you don't save them.");
+                    buttons(ui, "Save", Some("Don't Save"));
+                }
+                Dialog::TooBig(pic) => {
+                    ui.strong("The pasted image is bigger than the picture");
+                    ui.label(format!(
+                        "It's {} × {}; the picture is {} × {}.",
+                        pic.w, pic.h, self.doc.pic.w, self.doc.pic.h
+                    ));
+                    buttons(ui, "Make the Canvas Bigger", Some("Keep the Size"));
+                }
+                Dialog::PathBox(pick, text) => {
+                    ui.strong(match pick {
+                        Pick::Open => "Open picture",
+                        Pick::SaveAs => "Save as",
+                    });
+                    let field = ui.add(egui::TextEdit::singleline(text).desired_width(420.0));
+                    if !field.has_focus() {
+                        field.request_focus();
+                    }
+                    ui.weak("No file dialog is available on this desktop; type the full path.");
+                    buttons(ui, "OK", None);
+                }
+            }
+        });
+        if answer.is_none() && modal.should_close() {
+            answer = Some(Answer::Cancel);
+        }
+        let Some(answer) = answer else { return };
+        let dialog = self.dialog.take().expect("open");
+        self.answered(dialog, answer);
+    }
+
+    fn answered(&mut self, dialog: Dialog, answer: Answer) {
+        let ok = answer == Answer::Ok;
+        match (dialog, answer) {
+            (Dialog::Unsaved(after), Answer::Ok) => {
+                self.after_save = Some(after);
+                self.save(false);
+            }
+            (Dialog::Unsaved(after), Answer::Other) => self.proceed(after),
+            (Dialog::Unsaved(After::Quit), Answer::Cancel) => self.updates.cancel_restart(),
+            (Dialog::TooBig(pic), Answer::Ok) => {
+                let (w, h) = (self.doc.pic.w.max(pic.w), self.doc.pic.h.max(pic.h));
+                let grown = self.doc.pic.on_canvas(w, h, 0, 0, self.colors[1]);
+                self.doc.replace(grown);
+                self.set_tool(Tool::Select);
+                self.doc.paste(pic, 0, 0);
+            }
+            (Dialog::TooBig(pic), Answer::Other) => {
+                let (x, y) = self.canvas.visible_origin();
+                self.set_tool(Tool::Select);
+                self.doc.paste(pic, x, y);
+            }
+            (dialog, _) if !ok => {
+                if matches!(dialog, Dialog::Jpeg(_) | Dialog::PathBox(Pick::SaveAs, _)) {
+                    self.cancel_after();
+                }
+            }
+            (Dialog::New { w, h, transparent }, _) => {
+                let fill = if transparent { CLEAR } else { WHITE };
+                self.open_doc(Picture::new(w, h, fill), None);
+            }
+            (Dialog::Resize { w, h, .. }, _) => {
+                if (w, h) != (self.doc.pic.w, self.doc.pic.h) {
+                    let resized = self.doc.pic.resized(w, h);
+                    self.doc.replace(resized);
+                }
+            }
+            (Dialog::CanvasSize { w, h, anchor }, _) => {
+                let pic = &self.doc.pic;
+                let place = |room: usize, size: usize, at: usize| {
+                    (room as isize - size as isize) * at as isize / 2
+                };
+                let (x, y) = (place(w, pic.w, anchor.0), place(h, pic.h, anchor.1));
+                if (w, h, x, y) != (pic.w, pic.h, 0, 0) {
+                    let grown = pic.on_canvas(w, h, x, y, CLEAR);
+                    self.doc.replace(grown);
+                }
+            }
+            (Dialog::Jpeg(path), _) => self.write(path),
+            (Dialog::PathBox(pick, text), _) => {
+                let path = PathBuf::from(text.trim());
+                if !text.trim().is_empty() {
+                    self.picked(pick, vec![path]);
+                }
+            }
+            // Cancelled: nothing to do.
+            _ => {}
+        }
+    }
+}
+
+/// Width and height fields; `ratio` keeps w / h.
+fn size_fields(ui: &mut egui::Ui, w: &mut usize, h: &mut usize, ratio: Option<f32>) {
+    egui::Grid::new("size")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Width");
+            let wc = ui
+                .add(egui::DragValue::new(w).range(1..=16384).suffix(" px"))
+                .changed();
+            ui.end_row();
+            ui.label("Height");
+            let hc = ui
+                .add(egui::DragValue::new(h).range(1..=16384).suffix(" px"))
+                .changed();
+            ui.end_row();
+            if let Some(r) = ratio {
+                if wc {
+                    *h = ((*w as f32 / r).round() as usize).clamp(1, 16384);
+                } else if hc {
+                    *w = ((*h as f32 * r).round() as usize).clamp(1, 16384);
+                }
+            }
+        });
+}
+
+/// The settings window; returns whether it stays open. Changes apply and save at once.
+fn settings_modal(ctx: &egui::Context, settings: &mut Settings, updates: &Updates) -> bool {
+    widgets::settings_modal(ctx, |ui| {
+        egui::Grid::new("settings_grid")
+            .num_columns(2)
+            .spacing([20.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Theme");
+                ui.horizontal(|ui| {
+                    for choice in ThemeChoice::ALL {
+                        let on = settings.theme.choice() == choice;
+                        if ui.selectable_label(on, choice.label()).clicked() {
+                            settings.set_theme(ui.ctx(), choice);
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Updates");
+                if ui
+                    .checkbox(&mut settings.check_updates, "Check for update on start")
+                    .changed()
+                {
+                    settings.save();
+                    if settings.check_updates {
+                        updates.check(ui.ctx());
+                    }
+                }
+                ui.end_row();
+            });
+    })
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self) {
+        if let Some(wayland) = &mut self.wayland {
+            wayland.stop();
+        }
+        self.updates.restart_on_exit(self.doc.path.iter());
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.finished_jobs();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.guard(After::Quit);
+        }
+        // Files dropped on the window, on X11 (on Wayland they come as `Done::Dropped`).
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.open_paths(dropped);
+        }
+
+        let modal = self.modal_open();
+        let mut commands = Vec::new();
+        let menu = egui::Panel::top("menu")
+            .show(ui, |ui| self.menu_bar(ui))
+            .inner;
+        let toolbar = egui::Panel::top("toolbar")
+            .show(ui, |ui| self.toolbar(ui))
+            .inner;
+        let strip = egui::Panel::left("tools")
+            .resizable(false)
+            .exact_size(48.0)
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| self.tool_strip(ui)).inner
+            })
+            .inner;
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::bottom("palette").show(ui, |ui| self.palette(ui));
+        if !modal {
+            commands.extend(menu.or(toolbar).or(strip));
+            let typing = ctx.memory(|m| m.focused().is_some());
+            ctx.input_mut(|i| {
+                for (mods, key, c) in SHORTCUTS {
+                    if i.consume_shortcut(&KeyboardShortcut::new(mods, key)) {
+                        commands.push(c);
+                    }
+                }
+                if !typing {
+                    for (key, c) in KEYS {
+                        if i.consume_key(Modifiers::NONE, key) {
+                            commands.push(c);
+                        }
+                    }
+                    if i.consume_key(Modifiers::NONE, Key::Escape) {
+                        commands.push(Command::Deselect);
+                    }
+                }
+            });
+            // Clipboard keys come as events.
+            let mut pasted = None;
+            for event in ctx.input(|i| i.events.clone()) {
+                match event {
+                    egui::Event::Copy => commands.push(Command::Copy),
+                    egui::Event::Cut => commands.push(Command::Cut),
+                    egui::Event::PasteImage(image) => pasted = Some(image),
+                    _ => {}
+                }
+            }
+            if let Some(image) = pasted {
+                self.paste(Picture::from_color_image(&image));
+            }
+            for c in commands {
+                self.run(&ctx, c);
+            }
+        }
+
+        let overlay = Overlay {
+            selection: self.doc.selection(),
+            brush: matches!(self.tool, Tool::Brush | Tool::Eraser).then_some(self.opts.size),
+            grid: self.grid,
+            cursor: match self.tool {
+                Tool::Select if self.canvas.hover.is_some_and(|p| self.doc.in_selection(p)) => {
+                    egui::CursorIcon::Move
+                }
+                _ => egui::CursorIcon::Crosshair,
+            },
+        };
+        let changed = self.doc.take_changed();
+        let inputs = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                self.canvas.show(ui, &self.doc.pic, changed, &overlay)
+            })
+            .inner;
+        // A drag that started before a dialog opened still ends.
+        if !modal || inputs.iter().any(|i| matches!(i, Input::Release(_))) {
+            self.canvas_input(inputs);
+        }
+        self.dialogs(&ctx);
+
+        let dot = if self.doc.is_dirty() { "● " } else { "" };
+        let title = format!("{dot}{} – mi-painter", self.title());
+        if title != self.window_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Pos2, pos2, vec2};
+
+    fn app() -> App {
+        let ctx = egui::Context::default();
+        // Built directly: `Settings::load` would read the real config file.
+        let settings = Settings {
+            theme: Arc::new(mi_kit::theme::Theme::new(ThemeChoice::System)),
+            check_updates: false,
+        };
+        // Never checks for updates: tests stay off the network.
+        let updates = Updates::new("mi-painter", "0.0.0");
+        App::new(ctx, settings, updates)
+    }
+
+    /// Runs the whole app headless, one frame per event list.
+    struct Frames {
+        time: f64,
+    }
+
+    impl Frames {
+        fn run(&mut self, app: &mut App, events: Vec<Event>) {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                events,
+                time: Some(self.time),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 760.0))),
+                ..Default::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let ctx = app.ctx.clone();
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        }
+
+        /// Presses `button` at picture pixel `from`, drags to `to` and lets go.
+        fn drag(&mut self, app: &mut App, button: PointerButton, from: Pos2, to: Pos2) {
+            let (a, b) = (app.canvas.screen_of(from), app.canvas.screen_of(to));
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.run(app, vec![Event::PointerMoved(a)]);
+            self.run(app, vec![press(a, true)]);
+            self.run(app, vec![Event::PointerMoved(a.lerp(b, 0.5))]);
+            self.run(app, vec![Event::PointerMoved(b)]);
+            self.run(app, vec![press(b, false)]);
+        }
+    }
+
+    #[test]
+    fn the_mouse_paints_under_the_pointer_at_any_zoom() {
+        let mut app = app();
+        app.open_doc(Picture::new(200, 100, WHITE), None);
+        app.colors = [[0, 0, 0, 255], [255, 0, 0, 255]];
+        let mut f = Frames { time: 0.0 };
+        f.run(&mut app, vec![]);
+        f.run(&mut app, vec![]);
+        f.drag(
+            &mut app,
+            PointerButton::Primary,
+            pos2(20.5, 20.5),
+            pos2(180.5, 20.5),
+        );
+        assert_eq!(app.doc.pic.get(100, 20), [0, 0, 0, 255]);
+        assert_eq!(app.doc.pic.get(100, 40), WHITE);
+        // Zoomed in, the right button paints in the secondary colour.
+        app.run(&app.ctx.clone(), Command::ZoomIn);
+        app.run(&app.ctx.clone(), Command::ZoomIn);
+        f.run(&mut app, vec![]);
+        f.run(&mut app, vec![]);
+        assert!(app.canvas.zoom > 1.0);
+        f.drag(
+            &mut app,
+            PointerButton::Secondary,
+            pos2(95.5, 60.5),
+            pos2(105.5, 60.5),
+        );
+        assert_eq!(app.doc.pic.get(100, 60), [255, 0, 0, 255]);
+        assert_eq!(app.doc.pic.get(100, 70), WHITE);
+        app.doc.undo();
+        app.doc.undo();
+        assert!(!app.doc.is_dirty());
+    }
+
+    #[test]
+    fn saving_writes_the_file_and_clears_the_unsaved_mark() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("mi-painter-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        app.open_doc(Picture::new(30, 20, CLEAR), None);
+        app.doc.replace(Picture::new(30, 20, [9, 8, 7, 255]));
+        assert!(app.doc.is_dirty());
+        // Quitting asks first; "Don't Save" closes.
+        app.guard(After::Quit);
+        assert!(matches!(app.dialog, Some(Dialog::Unsaved(After::Quit))));
+        let dialog = app.dialog.take().unwrap();
+        app.answered(dialog, Answer::Cancel);
+        assert!(!app.quitting);
+
+        app.save_to(path.clone());
+        for _ in 0..500 {
+            app.finished_jobs();
+            if !app.doc.is_dirty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.doc.is_dirty());
+        assert_eq!(app.doc.path.as_deref(), Some(path.as_path()));
+        assert_eq!(
+            files::load(&path).unwrap(),
+            Picture::new(30, 20, [9, 8, 7, 255])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_paste_bigger_than_the_picture_can_grow_the_canvas() {
+        let mut app = app();
+        app.open_doc(Picture::new(10, 10, WHITE), None);
+        app.paste(Picture::new(30, 5, [1, 2, 3, 255]));
+        let dialog = app.dialog.take().expect("asks first");
+        app.answered(dialog, Answer::Ok);
+        assert_eq!((app.doc.pic.w, app.doc.pic.h), (30, 10));
+        assert_eq!(app.doc.pic.get(25, 2), [1, 2, 3, 255]);
+        assert_eq!(app.doc.selection(), Some((0, 0, 30, 5)));
+        assert_eq!(app.tool, Tool::Select);
+        app.doc.undo();
+        app.doc.undo();
+        assert_eq!(app.doc.pic, Picture::new(10, 10, WHITE));
+    }
+}

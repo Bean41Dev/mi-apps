@@ -1,0 +1,133 @@
+# mi-painter: detailed notes
+
+How mi-painter works, how it's laid out, and how to work on it. For a short overview see the
+[project README](../README.md); for what's planned, [TODO.md](TODO.md).
+
+mi-painter is written in Rust with [egui](https://github.com/emilk/egui) (eframe 0.38), with
+the same stack and conventions as the other mi-apps. The aim: a paint program that is simple
+to use, then grows a few well-chosen extras (layers, adjustments, effects) without becoming
+complicated.
+
+## Features
+
+- **One picture per window.** New (Ctrl+N, a size and a white or transparent background),
+  Open (Ctrl+O, the desktop's file dialog showing PNG, JPEG and BMP), Save (Ctrl+S), Save As
+  (Ctrl+Shift+S). Opening several files, from the dialog, the command line or a drop, opens
+  the first here and the others in new windows. New, Open, dropping a file and closing the
+  window ask Save / Don't Save / Cancel when there are unsaved changes (● in the title).
+  - Started from a terminal, a release build frees the terminal at once
+    (`mi_kit::launch`). Files dropped on the window open like Open: egui's `dropped_files`
+    on X11, `mi_kit::wayland` on Wayland.
+  - Save As adds `.png` to a name without a known extension. JPEG asks the quality (1–100,
+    90 at first) and says that transparent parts become white. Saving uses `write_atomic`.
+- **Tools** (left strip; keys S P B E L R O F K):
+  - Select: drag a rectangle; a click without dragging deselects (so do Esc and Ctrl+D).
+    Dragging inside the selection lifts its pixels (leaving transparency) and moves them;
+    with Ctrl it lifts a copy. They float until put down (another tool, deselect, undo,
+    save), so all the dragging is one undo step.
+  - Pencil: one pixel, exactly the colour (no blending), with Bresenham lines between
+    pointer samples.
+  - Brush and eraser: round, sized (1–500 px, [ and ] change it), smooth or hard edges. A
+    stroke keeps how much it has covered each pixel and only raises that, so overlaps and
+    slow drags don't build up darker; half-transparent colours stay even. The eraser makes
+    pixels transparent.
+  - Line, rectangle, ellipse: drawn again from the original pixels while dragging. Line has
+    round ends; rectangles and ellipses cover the pixels from the press to the pointer and
+    are outline, filled, or both (outline in the button's colour, inside in the other one).
+    Shift: 15° steps for lines, squares and circles. Endpoints snap to pixel centres, so
+    1-pixel shapes are crisp.
+  - Fill: the connected area of similar colour, with a tolerance (0–100 %, compared with
+    premultiplied alpha, so every fully transparent pixel counts as the same colour).
+  - Colour picker: sets the colour of the button clicked.
+  - Painting stays inside the selection, when there is one.
+- **Colours**: primary (left button) and secondary (right button) under the tools, with egui's
+  colour picker (alpha included); X swaps them. The palette under the picture has 28
+  colours, transparent included; left click sets the primary, right click the secondary.
+- **Clipboard**: Ctrl+C / Ctrl+X copy (and cut) the selection, or the whole picture without
+  one; Delete erases the selection. Ctrl+V (or Edit > Paste) pastes an image: it floats at the
+  top left of the view, selected, with the Select tool on, to drag into place. An image
+  bigger than the picture asks first: make the canvas bigger (the new space in the secondary
+  colour, the image at the top left) or keep the size.
+- **View**: zoom 5 %–6400 %, Ctrl+wheel around the pointer, Ctrl+plus/minus in steps, Ctrl+0
+  actual size, Ctrl+B fit to window; a newly opened picture fits the window but isn't made
+  bigger. The wheel scrolls (Shift+wheel sideways), the middle button drags the view.
+  Pixels stay sharp when zoomed in; View > Pixel Grid shows them from 800 % up.
+  Transparency shows as a checkerboard.
+- **Image**: Crop to Selection (Ctrl+Shift+X), Resize (Ctrl+R; keeps proportions unless
+  told not to, scaled with Catmull-Rom on premultiplied alpha so transparent edges stay
+  clean), Canvas Size (Ctrl+Shift+R; where the picture goes in a 3×3 grid, new space
+  transparent).
+- **Status bar**: the pixel under the pointer, the selection's size, the picture's size and
+  the zoom.
+- **Settings** (gear): theme and the update check; the version label and in-app updates
+  come from `mi_kit::update`, as in the other apps.
+
+## Build and run
+
+From the workspace root:
+
+```sh
+cargo run -p mi-painter -- picture.png      # debug
+cargo build --release -p mi-painter         # -> target/release/mi-painter
+cargo install --path mi-painter             # -> ~/.cargo/bin/mi-painter
+```
+
+`install.sh` writes a `.desktop` entry with PNG, JPEG and BMP MIME types and `%F`, so
+mi-painter shows up under "Open with" for pictures. Releasing is covered in
+[release.md](../../docs/release.md).
+
+## Layout
+
+| File | Role |
+|---|---|
+| `main.rs` | App shell: menus, toolbar and tool options, tool strip and colours, palette, status bar, shortcuts (`SHORTCUTS`, `KEYS` → `Command` → `App::run`), the dialogs (`Dialog`, `Answer`), unsaved-changes guard (`After`), file results |
+| `canvas.rs` | `Canvas`: the picture as 1024-pixel textures with partial uploads, zoom and scrolling, checkerboard, grid, selection outline, brush circle; pointer → `Input` in picture pixels |
+| `doc.rs` | `Doc`: the picture, history, selection and floating pixels; what each `Tool` does on press, drag and release |
+| `draw.rs` | Drawing: `Stroke` (brush, eraser), `pencil`, `line`, `rectangle`, `ellipse` (coverage functions, smooth or hard edges), `flood` |
+| `history.rs` | `Edit` (the pixels a change touched, by 64×64 tile), `Patch` (tiles or the whole picture), `History` (undo, redo, saved state, 512 MB budget) |
+| `picture.rs` | `Picture` (RGBA, straight alpha), `Area`, `over` and `erase` blending, copy/paste, resize, canvas size, conversions for egui and `image` |
+| `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `encode` for PNG, JPEG and BMP |
+| `settings.rs` | `Settings`: load, parse, save |
+
+From mi-kit: `portal` (file dialogs, with the image filter), `wayland` (dropped files),
+`launch`, `theme`, `config`, `fs`, `widgets`, `update`.
+
+## Design notes
+
+- **Pixels**: straight (not premultiplied) RGBA in a `Vec<[u8; 4]>`; egui gets premultiplied
+  copies of the changed area only. Everything is drawn per pixel from coverage functions
+  (distance to a segment, box overlap, an ellipse distance estimate), which gives smooth
+  edges, hard edges (coverage ≥ 0.5) and the selection clip from the same code.
+- **Undo by tiles**: an `Edit` copies each 64×64 tile the first time a change touches it;
+  undo and redo swap those tiles with the picture. A dab on a big photo stores 16 KB, not
+  the photo. Size changes store the whole picture. When the history passes 512 MB the
+  oldest steps go.
+- **Shapes and moves redraw from the original pixels** (`Edit::restore`, then draw again)
+  each frame, so dragging never leaves traces and the result is one step.
+- **Textures**: 1024-pixel tiles, so pictures of any size fit the GPU's texture limit;
+  `set_partial` uploads only what changed. Nearest filtering when magnified (sharp pixels),
+  linear when shrunk.
+- **Saving while painting**: the save writes a copy of the picture and remembers how many
+  steps it holds; steps made meanwhile stay unsaved.
+
+## Development
+
+Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
+
+- `picture.rs`, `draw.rs`, `history.rs` and `doc.rs` have unit tests on small pictures
+  (blending, shapes as character grids, flood fill, undo of strokes, moves and crops).
+- `main.rs` tests run the whole app headless: dragging with the mouse paints under the
+  pointer at any zoom (both buttons), saving writes the file and clears ●, quitting asks,
+  and a too-big paste grows the canvas.
+- For visual checks, follow the self-screenshot recipe in mi-tasker's
+  [docs](../../mi-tasker/docs/README.md#development).
+
+## Known limitations
+
+- One layer; no rotate or flip, no text, no adjustments or effects yet (see TODO.md).
+- Selections are rectangles only.
+- Pasted images that come with text on the clipboard (some browsers' "Copy image") paste
+  as text, which mi-painter ignores.
+- JPEG has no transparency (saved on white); BMP is saved with an alpha channel, which some
+  old programs ignore.
+- The whole picture is in memory twice while saving (a copy for the save thread).

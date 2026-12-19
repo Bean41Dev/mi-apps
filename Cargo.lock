@@ -1722,6 +1722,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1986,6 +1988,16 @@ dependencies = [
  "serde_json",
  "similar",
  "syntect",
+ "zbus",
+]
+
+[[package]]
+name = "mi-painter"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "image",
+ "mi-kit",
  "zbus",
 ]
 

@@ -1,0 +1,17 @@
+[package]
+name = "mi-painter"
+version = "0.1.0"
+description = "A simple, native paint program for Linux: brush, shapes, fill, selections, PNG and JPEG"
+readme = "README.md"
+keywords = ["paint", "image-editor", "drawing", "linux", "egui"]
+categories = ["gui", "multimedia::images"]
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+
+[dependencies]
+eframe.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+mi-kit.workspace = true
+zbus.workspace = true

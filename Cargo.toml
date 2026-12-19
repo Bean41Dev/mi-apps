@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["mi-kit", "mi-noter", "mi-tasker"]
+members = ["mi-kit", "mi-noter", "mi-painter", "mi-tasker"]
 
 [workspace.package]
 edition = "2024"

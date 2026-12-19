@@ -1,0 +1,23 @@
+# mi-painter TODO
+
+## First version (done)
+
+- [x] Pencil, brush, eraser, line, rectangle, ellipse (outline, filled, both), fill bucket
+      with tolerance, colour picker.
+- [x] Rectangle select: move (Ctrl: copy), cut, copy, paste, erase, crop to selection.
+- [x] Primary and secondary colour, palette, colour picker; undo and redo.
+- [x] Zoom and pan, pixel grid; resize, canvas size.
+- [x] PNG, JPEG (quality), BMP; clipboard images; drag and drop.
+
+## Phase 2
+
+- [ ] Layers: panel, add, delete, duplicate, reorder, show/hide, opacity, merge down.
+- [ ] Adjustments: brightness and contrast, hue and saturation, invert, black and white.
+- [ ] Effects: blur, sharpen.
+- [ ] Magic wand and lasso selection.
+- [ ] Gradients.
+- [ ] Rotate (90° steps) and flip, of the picture and of a selection.
+- [ ] Text.
+- [ ] Several pictures in tabs.
+- [ ] A history panel.
+- [ ] More formats: WebP, GIF (first frame) to open.

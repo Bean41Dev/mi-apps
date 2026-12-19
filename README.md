@@ -6,6 +6,7 @@ Fast, native apps for Linux.
 |---|---|
 | [mi-tasker](mi-tasker/README.md) | Task manager: usage graphs, processes, startup apps, services and disk space |
 | [mi-noter](mi-noter/README.md) | Text editor inspired by Notepad++: tabs, find and replace with regex, fast with big files |
+| [mi-painter](mi-painter/README.md) | Paint program: brush, shapes, fill, selections, clipboard, PNG and JPEG |
 
 Each app is installed and released on its own; see its README.
 

@@ -25,7 +25,10 @@ checks and known limitations.
     Save, pick a folder), from a background thread.
   - `wayland`: what winit doesn't do on Wayland: files dropped on the window, and coming to
     the front with an activation token.
-  - `launch`: `run_in_background`, so a start from a terminal frees the terminal at once.
+  - `launch`: `run_in_background`, so a start from a terminal frees the terminal at once;
+    opening a file, the file manager (with the file selected) and a terminal.
+  - `instance`: one window for all launches, over a socket in `$XDG_RUNTIME_DIR`.
+  - `format`: sizes, local times and user names, shown the same way everywhere.
   - `widgets`: the gear button and the Settings modal frame.
   - `update`: check for a newer release, the version label and Updates window, and
     installing an update over the running binary (then restarting on exit).

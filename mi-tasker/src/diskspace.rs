@@ -12,10 +12,10 @@ use eframe::egui::{self, Align, Layout, Rect, Sense, vec2};
 use egui_extras::{Column, TableBuilder};
 
 use crate::dirsize::{self, Entry, Level, Progress};
-use crate::launch;
-use crate::processes::local_time;
 use crate::sampler;
-use crate::usage::format_bytes;
+use mi_kit::format::format_bytes;
+use mi_kit::format::local_time;
+use mi_kit::launch;
 
 /// How a scan ended: a level, Ok(None) when cancelled, or why the folder couldn't be read.
 type Outcome = Result<Option<Level>, String>;

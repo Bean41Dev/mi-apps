@@ -1,0 +1,18 @@
+[package]
+name = "mi-filer"
+version = "0.1.0"
+description = "Find any file on your disks in an instant: a native file name search for Linux"
+readme = "README.md"
+keywords = ["search", "files", "find", "linux", "egui"]
+categories = ["gui", "filesystem"]
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui_extras.workspace = true
+libc = "0.2"
+mi-kit.workspace = true
+zbus.workspace = true

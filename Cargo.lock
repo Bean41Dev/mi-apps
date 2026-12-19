@@ -1962,11 +1962,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mi-filer"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui_extras",
+ "libc",
+ "mi-kit",
+ "zbus",
+]
+
+[[package]]
 name = "mi-kit"
 version = "0.1.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
+ "libc",
  "raw-window-handle",
  "rustix 1.1.6",
  "wayland-client",

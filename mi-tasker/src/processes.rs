@@ -9,8 +9,9 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use crate::procs::{self, Process};
 use crate::settings::Settings;
-use crate::usage::format_bytes;
-use crate::{launch, sampler, table};
+use crate::{sampler, table};
+use mi_kit::format::{format_bytes, local_time};
+use mi_kit::launch;
 
 #[derive(Clone, Copy, PartialEq)]
 enum SortBy {
@@ -369,36 +370,6 @@ fn details_pane(ui: &mut egui::Ui, p: &Process, details: Option<&procs::Details>
                     ui.end_row();
                 });
         });
-}
-
-/// Local wall-clock time: `14:32:05` for today, else `2026-12-14 09:12`.
-pub(crate) fn local_time(unix: u64) -> String {
-    let local = |t: u64| {
-        let t = t as libc::time_t;
-        // SAFETY: localtime_r only reads `t` and writes the `tm` we own; a zeroed tm is a valid
-        // starting value. It returns null on failure, which we check.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            (!libc::localtime_r(&t, &mut tm).is_null()).then_some(tm)
-        }
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    match (local(unix), local(now)) {
-        (Some(t), Some(n)) if (t.tm_year, t.tm_yday) == (n.tm_year, n.tm_yday) => {
-            format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec)
-        }
-        (Some(t), _) => format!(
-            "{}-{:02}-{:02} {:02}:{:02}",
-            t.tm_year + 1900,
-            t.tm_mon + 1,
-            t.tm_mday,
-            t.tm_hour,
-            t.tm_min
-        ),
-        _ => "—".to_owned(),
-    }
 }
 
 /// Coarse age: `42s`, `13m`, `2h 13m`, `3d 4h`.

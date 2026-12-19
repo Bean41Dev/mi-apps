@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 eframe.workspace = true
+libc = "0.2"
 egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
 raw-window-handle = "0.6"
 rustix = { workspace = true, features = ["event", "process"] }

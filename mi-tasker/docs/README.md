@@ -77,12 +77,11 @@ The release profile strips symbols to keep the download small. The workspace `Ca
 | `sampler.rs` | One background thread that samples everything each interval into `Arc<Mutex<Stats>>`; `HISTORY = 60` |
 | `cpu.rs`, `memory.rs`, `disk.rs`, `net.rs`, `gpu.rs` | Readers for each resource, plus their histories |
 | `procs.rs` | Per-process scan (CPU, PSS/RSS, disk I/O, cmdline), `details(pid)`, `exe_path(pid)` |
-| `usage.rs` | Usage tab: sidebar and detail pages, graph painting, `format_bytes`, colour palette (`tone`) |
-| `processes.rs` | Processes tab; also holds `local_time` (used by Disk space) |
+| `usage.rs` | Usage tab: sidebar and detail pages, graph painting, colour palette (`tone`) |
+| `processes.rs` | Processes tab |
 | `startup.rs`, `services.rs`, `systemd.rs` | Startup and Services tabs; systemd D-Bus calls (`services`, `set_enabled`, `control`) |
 | `dirsize.rs` | Parallel one-level folder scanner, `delete` that stays on one filesystem |
 | `diskspace.rs` | Disk space tab: mount picker, scan jobs, cache, breadcrumb, table, delete confirmation |
-| `launch.rs` | Opens the file manager (FileManager1 `ShowItems`, else `xdg-open`) and a terminal (`$TERMINAL`, then kdeglobals `TerminalApplication`, then a list of known terminals) |
 | `table.rs` | Sortable table headers shared by the tabs |
 
 ## Design notes
@@ -95,15 +94,15 @@ The release profile strips symbols to keep the download small. The workspace `Ca
   - Per-process PSS is read only while the Processes tab is visible, and spread across refreshes by pid.
   - Detail panes re-read at most once a second, not on every frame.
 - **Refresh interval:** graphs always keep 60 samples, so their time span follows the interval (30 s to 5 min). A new interval takes effect after the current wait.
-- **No new dependencies for small things:** settings are a plain key=value file and dates are formatted with `libc::localtime_r`. The gear icon is from the [Phosphor](https://phosphoricons.com) icon font (through `mi-kit`), which mi-noter's toolbar uses too.
-- **Shared with other apps (`mi-kit`):** theme choice and the portal theme watcher (`theme`), the settings file path, load and save (`config`, saved with `fs::write_atomic`), the gear button and Settings modal frame (`widgets`), the update check and version label (`update`).
+- **No new dependencies for small things:** settings are a plain key=value file and dates are formatted with `libc::localtime_r` (in `mi_kit::format`). The gear icon is from the [Phosphor](https://phosphoricons.com) icon font (through `mi-kit`), which mi-noter's toolbar uses too.
+- **Shared with other apps (`mi-kit`):** theme choice and the portal theme watcher (`theme`), the settings file path, load and save (`config`, saved with `fs::write_atomic`), the gear button and Settings modal frame (`widgets`), the update check and version label (`update`), opening the file manager and a terminal (`launch`), sizes, times and user names (`format`).
 - **egui 0.38:** see the API notes in the workspace [AGENTS.md](../../AGENTS.md).
 - **Interaction:** `selectable_labels` is off globally so whole table rows are clickable.
 
 ## Development
 
 After every change, run the workspace checks from [AGENTS.md](../../AGENTS.md) (mi-tasker has
-37 tests; mi-kit's own tests cover the theme and settings file code).
+35 tests; mi-kit's own tests cover its shared code).
 
 **Visual checks:**
 1. Temporarily make the app open on the screen you want to see, e.g. change `#[default]` on `Tab`, or set `selected: Resource::Gpu(0)` in `usage.rs`.

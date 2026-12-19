@@ -74,7 +74,7 @@ impl Sampler {
             prev: HashMap::new(),
             at: Instant::now(),
             ticks: 0,
-            users: read_users(),
+            users: mi_kit::format::read_users(),
             machine_ticks: (rustix::param::clock_ticks_per_second() as usize * cores) as f32,
             page_size: rustix::param::page_size() as u64,
         }
@@ -360,20 +360,6 @@ fn display_name(comm: &str, argv0: &str) -> Arc<str> {
     } else {
         comm.into()
     }
-}
-
-/// uid -> login name from /etc/passwd. shortcut: misses LDAP/sssd users, which show as numeric uids.
-fn read_users() -> HashMap<u32, Arc<str>> {
-    fs::read_to_string("/etc/passwd")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split(':');
-            let name = f.next()?;
-            let uid = f.nth(1)?.parse().ok()?;
-            Some((uid, name.into()))
-        })
-        .collect()
 }
 
 #[cfg(test)]

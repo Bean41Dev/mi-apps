@@ -10,6 +10,7 @@ use eframe::egui::{
 use crate::memory::Meminfo;
 use crate::settings::{self, Settings};
 use crate::{cpu, disk, gpu, memory, net, sampler};
+use mi_kit::format::format_bytes;
 
 /// Shown where a value isn't available (yet, or on this hardware).
 const NO_DATA: &str = "—";
@@ -989,14 +990,5 @@ fn format_link_speed(mbps: u32) -> String {
     match mbps {
         m if m >= 1000 => format!("{} Gbps", m as f32 / 1000.0),
         m => format!("{m} Mbps"),
-    }
-}
-
-/// Binary units with short labels (GB = GiB).
-pub(crate) fn format_bytes(b: u64) -> String {
-    match b {
-        b if b >= 1 << 30 => format!("{:.1} GB", gib(b)),
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
-        b => format!("{} KB", b >> 10),
     }
 }

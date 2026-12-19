@@ -1,8 +1,8 @@
-//! One window for all launches: the first mi-noter listens on a Unix socket in
-//! `$XDG_RUNTIME_DIR`; a later `mi-noter file…` (or "Open with") hands its files to it there and
-//! exits. Message: the launch's activation token (`$XDG_ACTIVATION_TOKEN`, to bring the window
-//! to the front on Wayland; may be empty), then the absolute paths, each followed by a NUL;
-//! the answer: one byte once the running mi-noter took them.
+//! One window for all launches: the first instance of an app listens on a Unix socket in
+//! `$XDG_RUNTIME_DIR`; a later launch (`mi-noter file…`, "Open with", a hotkey) hands its files
+//! to it there and exits. Message: the launch's activation token (`$XDG_ACTIVATION_TOKEN`, to
+//! bring the window to the front on Wayland; may be empty), then the absolute paths, each
+//! followed by a NUL; the answer: one byte once the running instance took them.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -10,25 +10,22 @@ use std::net::Shutdown;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use eframe::egui;
 
-use crate::files::Done;
-
-/// Per display, so mi-noter on another display (e.g. over SSH) gets a window of its own.
+/// Per display, so the app on another display (e.g. over SSH) gets a window of its own.
 /// None without `$XDG_RUNTIME_DIR`: then every launch is its own window.
-pub fn socket_path() -> Option<PathBuf> {
+pub fn socket_path(app: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     let display = std::env::var("WAYLAND_DISPLAY")
         .or_else(|_| std::env::var("DISPLAY"))
         .unwrap_or_default()
         .replace('/', "_");
-    Some(PathBuf::from(dir).join(format!("mi-noter-{display}.sock")))
+    Some(PathBuf::from(dir).join(format!("{app}-{display}.sock")))
 }
 
-/// Gives `paths` to the running mi-noter, which comes to the front; true when it took them.
+/// Gives `paths` to the running instance, which comes to the front; true when it took them.
 pub fn hand_over(socket: &Path, token: Option<&str>, paths: &[PathBuf]) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return false;
@@ -40,7 +37,7 @@ pub fn hand_over(socket: &Path, token: Option<&str>, paths: &[PathBuf]) -> bool 
         message.push(0);
     }
     let mut taken = [0];
-    // A mi-noter that doesn't answer (hung, quitting): open a window of our own instead.
+    // An instance that doesn't answer (hung, quitting): open a window of our own instead.
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .is_ok()
@@ -49,11 +46,11 @@ pub fn hand_over(socket: &Path, token: Option<&str>, paths: &[PathBuf]) -> bool 
         && stream.read_exact(&mut taken).is_ok()
 }
 
-/// Takes the socket, or None when another mi-noter is listening there.
+/// Takes the socket, or None when another instance is listening there.
 pub fn bind(socket: &Path) -> Option<UnixListener> {
     match UnixListener::bind(socket) {
         Ok(listener) => Some(listener),
-        // Left behind by a mi-noter that crashed, unless one is listening after all.
+        // Left behind by an instance that crashed, unless one is listening after all.
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             if UnixStream::connect(socket).is_ok() {
                 return None;
@@ -65,7 +62,7 @@ pub fn bind(socket: &Path) -> Option<UnixListener> {
     }
 }
 
-/// Listening as the running mi-noter.
+/// Listening as the running instance.
 pub struct Server {
     socket: PathBuf,
 }
@@ -78,11 +75,12 @@ impl Server {
     }
 }
 
-/// Files from later launches come as `Done::Launched`.
+/// Later launches go to `launched` (on a thread of its own): their files and activation
+/// token. Stops listening once that returns false.
 pub fn serve(
     listener: UnixListener,
     socket: PathBuf,
-    out: Sender<Done>,
+    launched: impl Fn(Vec<PathBuf>, Option<String>) -> bool + Send + 'static,
     ctx: egui::Context,
 ) -> Server {
     std::thread::spawn(move || {
@@ -106,7 +104,7 @@ pub fn serve(
                 .filter(|p| !p.is_empty())
                 .map(|p| PathBuf::from(OsStr::from_bytes(p)))
                 .collect();
-            if out.send(Done::Launched { paths, token }).is_err() {
+            if !launched(paths, token) {
                 return;
             }
             // Enough on X11; on Wayland it takes the token (see `wayland::Wayland::activate`).
@@ -124,28 +122,29 @@ mod tests {
 
     #[test]
     fn a_later_launch_hands_its_files_to_the_running_one() {
-        let socket = std::env::temp_dir().join(format!("mi-noter-{}.sock", std::process::id()));
-        // A socket file left behind by a crashed mi-noter: nobody takes the files...
+        let socket = std::env::temp_dir().join(format!("mi-kit-{}.sock", std::process::id()));
+        // A socket file left behind by a crashed instance: nobody takes the files...
         drop(UnixListener::bind(&socket).unwrap());
         assert!(!hand_over(&socket, None, &[PathBuf::from("/a")]));
 
-        // ...and the next mi-noter takes over the socket.
+        // ...and the next instance takes over the socket.
         let listener = bind(&socket).expect("a stale socket is replaced");
         let (tx, rx) = std::sync::mpsc::channel();
-        let server = serve(listener, socket.clone(), tx, egui::Context::default());
+        let launched = move |paths, token| tx.send((paths, token)).is_ok();
+        let server = serve(listener, socket.clone(), launched, egui::Context::default());
 
         let paths = [
             PathBuf::from("/a b.txt"),
             PathBuf::from(OsStr::from_bytes(b"/caf\xE9")),
         ];
         assert!(hand_over(&socket, Some("tok"), &paths));
-        let Ok(Done::Launched { paths: got, token }) = rx.recv() else {
+        let Ok((got, token)) = rx.recv() else {
             panic!("no files")
         };
         assert_eq!(got, paths, "names that aren't UTF-8 too");
         assert_eq!(token.as_deref(), Some("tok"));
         assert!(hand_over(&socket, None, &[]), "no files: just to the front");
-        let Ok(Done::Launched { paths, token }) = rx.recv() else {
+        let Ok((paths, token)) = rx.recv() else {
             panic!("nothing")
         };
         assert!(paths.is_empty() && token.is_none());

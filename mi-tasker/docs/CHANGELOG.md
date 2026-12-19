@@ -4,6 +4,10 @@ User-visible changes to mi-tasker. Versions are tagged `mi-tasker-v<version>`.
 
 ## Unreleased
 
+### Changed
+
+- Sizes under 1 KB show in bytes (512 B rather than 0 KB).
+
 ## 0.2.4 (2026-12-19)
 
 ### Fixed

@@ -4,7 +4,6 @@ mod editor;
 mod files;
 mod find;
 mod highlight;
-mod instance;
 mod plot;
 mod search;
 mod session;
@@ -17,6 +16,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use mi_kit::instance;
 use mi_kit::launch::run_in_background;
 use mi_kit::recent;
 use mi_kit::theme::{self, ThemeChoice};
@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
         .skip(1)
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
-    let socket = instance::socket_path();
+    let socket = instance::socket_path("mi-noter");
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
     if let Some(socket) = &socket
         && instance::hand_over(socket, token.as_deref(), &paths)
@@ -90,7 +90,10 @@ fn main() -> eframe::Result {
                 let _ = sender.send(Done::Open(paths));
             });
             app.instance = listener.map(|(listener, socket)| {
-                instance::serve(listener, socket, app.jobs.sender(), cc.egui_ctx.clone())
+                let sender = app.jobs.sender();
+                let launched =
+                    move |paths, token| sender.send(Done::Launched { paths, token }).is_ok();
+                instance::serve(listener, socket, launched, cc.egui_ctx.clone())
             });
             Ok(Box::new(app))
         }),

@@ -3,7 +3,6 @@ mod dirsize;
 mod disk;
 mod diskspace;
 mod gpu;
-mod launch;
 mod memory;
 mod net;
 mod processes;

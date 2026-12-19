@@ -12,7 +12,7 @@ repository.workspace = true
 
 [dependencies]
 eframe.workspace = true
-egui_extras = "0.38.0"
+egui_extras.workspace = true
 libc = "0.2"
 mi-kit.workspace = true
 nvml-wrapper = "0.13.0"

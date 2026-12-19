@@ -169,7 +169,7 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   background (its own session, no terminal output) and the terminal is free at once; debug
   builds stay in the foreground so their output shows.
 - **One window**: the first mi-noter listens on `$XDG_RUNTIME_DIR/mi-noter-<display>.sock`
-  (`instance.rs`). A later launch ("Open with", the command line) hands its files over there,
+  (`mi_kit::instance`). A later launch ("Open with", the command line) hands its files over there,
   with its activation token first and then absolute paths, each ending in NUL, and exits once
   the running one answers; that one opens them as tabs and comes to the front (a launch
   without files only does that). No answer within 3 s: the launch opens a window of its own.
@@ -256,7 +256,6 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
-| `instance.rs` | One window: the socket, handing files to the running mi-noter, and taking them there |
 | `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (encodings, BOMs, CRLF) |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
 | `session.rs` | `Session`: the tabs open at quit (files and backups of unsaved text) and the active one, read at start and written on exit. Open Recent and the window's size are `mi_kit::recent` and `mi_kit::window` |
@@ -265,7 +264,8 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `settings.rs` | `Settings`: load, parse, save |
 
 From mi-kit: `portal` (the file dialogs), `wayland` (dropped files and coming to the front
-on Wayland), `launch` (starting again in the background from a terminal).
+on Wayland), `launch` (starting again in the background from a terminal), `instance` (one
+window for all launches).
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
 `write_atomic`, the gear button and settings modal, the update check and version label.

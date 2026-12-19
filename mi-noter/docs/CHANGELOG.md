@@ -4,6 +4,12 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Fixed
+
+- No longer freezes at start (for up to 25 s, or until killed) when the desktop's portal
+  service is stuck, as GNOME's sometimes is: the window opens and picks up the light or dark
+  theme once the portal answers.
+
 ## 0.15.0 (2026-12-19)
 
 ### Added

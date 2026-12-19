@@ -122,9 +122,14 @@ const COLOR_SCHEME: &str = "color-scheme";
 
 /// winit reports no system theme on Linux, so read it from the XDG desktop portal before
 /// returning and keep following its SettingChanged signal on a background thread. No portal or
-/// no D-Bus: returns quietly.
+/// no D-Bus: returns quietly. A portal that doesn't answer within a moment (GNOME's sometimes
+/// hangs, or takes its 25 s start-up timeout) is asked again on the thread, so the window
+/// doesn't freeze waiting for it.
 pub fn follow_system(ctx: &egui::Context, theme: Arc<Theme>) {
-    let Ok(conn) = zbus::blocking::Connection::session() else {
+    let conn = zbus::blocking::connection::Builder::session()
+        .map(|b| b.method_timeout(std::time::Duration::from_millis(300)))
+        .and_then(|b| b.build());
+    let Ok(conn) = conn else {
         return;
     };
     let Ok(portal) = zbus::blocking::Proxy::new(
@@ -137,14 +142,32 @@ pub fn follow_system(ctx: &egui::Context, theme: Arc<Theme>) {
     };
     // Subscribe before reading so a change in between isn't lost.
     let changes = portal.receive_signal("SettingChanged");
-    let initial = portal
-        .call("ReadOne", &(APPEARANCE, COLOR_SCHEME))
-        .ok()
-        .and_then(theme_from);
-    theme.system_changed(ctx, initial);
+    let read = |portal: &zbus::blocking::Proxy| {
+        portal.call::<_, _, OwnedValue>("ReadOne", &(APPEARANCE, COLOR_SCHEME))
+    };
+    let timed_out = match read(&portal) {
+        Err(zbus::Error::InputOutput(e)) if e.kind() == std::io::ErrorKind::TimedOut => true,
+        initial => {
+            theme.system_changed(ctx, initial.ok().and_then(theme_from));
+            false
+        }
+    };
     let Ok(changes) = changes else { return };
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        if timed_out {
+            // Again without the time limit, on a connection of its own.
+            let slow = zbus::blocking::Connection::session().and_then(|conn| {
+                let portal = zbus::blocking::Proxy::new(
+                    &conn,
+                    "org.freedesktop.portal.Desktop",
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Settings",
+                )?;
+                read(&portal)
+            });
+            theme.system_changed(&ctx, slow.ok().and_then(theme_from));
+        }
         for msg in changes {
             let Ok((namespace, key, value)) =
                 msg.body().deserialize::<(String, String, OwnedValue)>()

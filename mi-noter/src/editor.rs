@@ -51,15 +51,36 @@ pub struct View {
     folds: BTreeSet<usize>,
     /// The lines the folds hide, in order and apart: what `sync` keeps the rows of at zero.
     hidden: Vec<Range<usize>>,
-    /// `folds` changed since the last `sync`.
+    /// `folds` or `diff` changed since the last `sync`.
     folds_changed: bool,
     /// The number of lines at the last `sync`, to move the folds below an edit.
     n_lines: usize,
+    /// The text version at the last `sync`.
+    seen: u64,
+    /// A compare pane's marks; such a pane doesn't wrap or fold, so its rows line up with
+    /// the other pane's.
+    diff: Option<Diff>,
+    /// Scroll here on the next frame (to follow the other compare pane).
+    pub scroll_to: Option<egui::Vec2>,
+    /// Where it's scrolled to, as of the last frame.
+    pub offset: egui::Vec2,
+}
+
+/// How a compare pane marks its differences.
+pub struct Diff {
+    /// Empty rows before lines, so the same text on both sides lines up: (line, rows), by
+    /// line. A line past the last one puts them after the text.
+    pub pad: Vec<(usize, usize)>,
+    /// Backgrounds of the lines that differ, by line.
+    pub lines: Vec<(Range<usize>, Color32)>,
+    /// Of the empty rows.
+    pub filler: Color32,
 }
 
 /// Where each line starts on screen when long lines wrap at `cols` columns (or don't wrap,
-/// `usize::MAX`, but some are folded away): `starts[i]` is the first row of line `i`, and the
-/// last entry is the total. Hidden lines take no rows.
+/// `usize::MAX`, but some are folded away or it's a compare pane): `starts[i]` is the first
+/// row of line `i`, and the last entry is the total. Hidden lines take no rows; a compare
+/// pane's empty rows count with the line above them.
 #[derive(Default)]
 struct Wrap {
     cols: usize,
@@ -78,6 +99,12 @@ impl View {
             highlight,
             ..Self::default()
         }
+    }
+
+    /// Turns this into a compare pane with these marks, or updates them.
+    pub fn set_diff(&mut self, diff: Diff) {
+        self.diff = Some(diff);
+        self.folds_changed = true;
     }
 
     /// Scroll the cursor into view on the next frame.
@@ -101,14 +128,17 @@ impl View {
     fn row_line(&self, row: usize, n_lines: usize) -> (usize, usize) {
         let line = match &self.wrap {
             None => row,
-            // Below the text: the last row's line (not the hidden ones after it).
+            // Below the text: the last row's line (not the hidden ones after it). Empty rows
+            // of a compare pane go with the line above them (the first one's, above it).
             Some(w) => {
                 let last_row = w.starts[w.starts.len() - 1].saturating_sub(1);
-                w.starts.partition_point(|&s| s <= row.min(last_row)) - 1
+                w.starts
+                    .partition_point(|&s| s <= row.min(last_row))
+                    .saturating_sub(1)
             }
         }
         .min(n_lines - 1);
-        (line, row - self.line_row(line))
+        (line, row.saturating_sub(self.line_row(line)))
     }
 
     fn is_hidden(&self, line: usize) -> bool {
@@ -255,7 +285,8 @@ pub fn unfold_all(doc: &mut Doc, view: &mut View, tab_width: usize) {
 /// Catches up with changes to the text (from the editor or elsewhere: find bar, reload), to
 /// the folds and to the wrap width. Runs before anything reads the rows, and after every edit.
 fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
-    let changed = doc.take_changed();
+    let changed = doc.changes_since(view.seen);
+    view.seen = doc.version;
     let rope = &doc.rope;
     // The first changed line, and the first line after it that is unchanged: one whose line
     // break before it is in the unchanged tail.
@@ -301,21 +332,27 @@ fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
             hidden_changed = true;
         }
     }
-    if cols.is_none() && view.folds.is_empty() {
+    if cols.is_none() && view.folds.is_empty() && view.diff.is_none() {
         view.wrap = None;
         return;
     }
     let cols = cols.unwrap_or(usize::MAX);
     let hidden = &view.hidden;
+    let pad: &[(usize, usize)] = view.diff.as_ref().map_or(&[], |d| &d.pad);
+    let pad_before = |line: usize| {
+        pad.binary_search_by_key(&line, |p| p.0)
+            .map_or(0, |i| pad[i].1)
+    };
     let rows = |width: usize, line: usize| {
         let i = hidden.partition_point(|r| r.end <= line);
-        if hidden.get(i).is_some_and(|r| r.start <= line) {
+        let text = if hidden.get(i).is_some_and(|r| r.start <= line) {
             0
         } else if width <= cols {
             1
         } else {
             rows_of(rope.line(line), cols, tab_width)
-        }
+        };
+        text + pad_before(line + 1)
     };
     let w = view.wrap.get_or_insert_with(Wrap::default);
     if hidden_changed {
@@ -349,12 +386,13 @@ fn sync(doc: &mut Doc, view: &mut View, cols: Option<usize>, tab_width: usize) {
     }
     if w.cols != cols {
         w.cols = cols;
-        let mut row = 0;
+        let first = pad_before(0);
+        let mut row = first;
         let counted = w.widths.iter().enumerate().map(|(i, &width)| {
             row += rows(width, i);
             row
         });
-        w.starts = std::iter::once(0).chain(counted).collect();
+        w.starts = std::iter::once(first).chain(counted).collect();
     }
 }
 
@@ -382,7 +420,7 @@ pub fn show(
         |n_lines: usize| (n_lines.to_string().len().max(3) as f32 + 1.5) * char_w + marker_w;
     // One column spare for the cursor after a full row; a solid vertical scroll bar takes its
     // own space.
-    let wrap = style.wrap.then(|| {
+    let wrap = (style.wrap && view.diff.is_none()).then(|| {
         let bar = ui.spacing().scroll.allocated_width();
         let text_w = ui.available_width() - gutter_w(doc.rope.len_lines()) - PAD - bar;
         (text_w / char_w - 1.0).max(1.0) as usize
@@ -413,272 +451,299 @@ pub fn show(
     let n_lines = doc.rope.len_lines();
     let gutter_w = gutter_w(n_lines);
 
-    egui::ScrollArea::both()
+    let mut area = egui::ScrollArea::both()
         .id_salt(("editor", tab))
         .auto_shrink(false)
         // Bringing the cursor into view (find results, Go to line, paging) jumps instead of
         // egui's default animation. The mouse wheel keeps its own smooth scrolling.
-        .animated(false)
-        .show_viewport(ui, |ui, viewport| {
-            view.page_lines = ((viewport.height() / row_h) as usize).max(1);
-            let total_rows = view.total_rows(n_lines);
-            let width = match wrap {
-                Some(_) => viewport.width(),
-                // At least the view, so clicks right of or below the text still land.
-                None => {
-                    (gutter_w + PAD + (view.max_cols as f32 + 4.0) * char_w).max(viewport.width())
+        .animated(false);
+    if let Some(offset) = view.scroll_to.take() {
+        area = area.scroll_offset(offset);
+    }
+    let out = area.show_viewport(ui, |ui, viewport| {
+        view.page_lines = ((viewport.height() / row_h) as usize).max(1);
+        let total_rows = view.total_rows(n_lines);
+        let width = match wrap {
+            Some(_) => viewport.width(),
+            // At least the view, so clicks right of or below the text still land.
+            None => (gutter_w + PAD + (view.max_cols as f32 + 4.0) * char_w).max(viewport.width()),
+        };
+        let size = vec2(
+            width,
+            (total_rows as f32 * row_h + row_h).max(viewport.height()),
+        );
+        let rect = Rect::from_min_size(ui.max_rect().min, size);
+        ui.allocate_rect(rect, Sense::hover());
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let clip = ui.clip_rect();
+        let text_origin = rect.min + vec2(gutter_w + PAD, 0.0);
+        // The fold markers' column, and the space up to the text (none in a compare pane).
+        let markers = match view.diff {
+            Some(_) => 0.0..0.0,
+            None => clip.min.x + gutter_w - marker_w..clip.min.x + gutter_w + PAD,
+        };
+
+        on_pointer(
+            ui,
+            doc,
+            view,
+            &metrics,
+            &response,
+            text_origin,
+            clip,
+            markers,
+        );
+        // A middle-click paste may have changed the text.
+        sync(doc, view, wrap, style.tab_width);
+        let n_lines = doc.rope.len_lines();
+
+        let painter = ui.painter();
+        let visuals = ui.visuals();
+        painter.rect_filled(clip, 0.0, visuals.extreme_bg_color);
+
+        let row_at = |y: f32| (y / row_h).max(0.0) as usize;
+        let first = view.row_line(row_at(viewport.min.y), n_lines).0;
+        let end = view.row_line(row_at(viewport.max.y), n_lines).0 + 1;
+        let line_y = |view: &View, line: usize| rect.min.y + view.line_row(line) as f32 * row_h;
+        view.highlight
+            .prepare(ui.ctx(), &doc.rope, first..end, visuals.dark_mode);
+        let (sels, main) = all(doc);
+        let head_line = doc.rope.char_to_line(doc.sel.head);
+        let text_color = visuals.text_color();
+        let match_color = visuals.warn_fg_color.gamma_multiply(0.3);
+        // The other copies of a selection within a line (and not just spaces) show faintly.
+        let copies_of = (sels.len() == 1)
+            .then(|| doc.selected_text())
+            .filter(|s| !s.contains('\n') && !s.trim().is_empty());
+        let copy_color = visuals.selection.bg_fill.gamma_multiply(0.4);
+        let mut cursor_rect = None;
+        let mut other_carets = Vec::new();
+        let full_rows = |y: f32, rows: usize| {
+            Rect::from_min_size(pos2(clip.min.x, y), vec2(clip.width(), rows as f32 * row_h))
+        };
+        if let Some(diff) = &view.diff {
+            // The empty rows before the lines on screen, and after the text.
+            let from = diff.pad.partition_point(|p| p.0 < first);
+            for &(line, rows) in diff.pad[from..].iter().take_while(|p| p.0 <= end) {
+                let below = match line < n_lines {
+                    true => view.line_row(line),
+                    false => total_rows,
+                };
+                let y = rect.min.y + below.saturating_sub(rows) as f32 * row_h;
+                painter.rect_filled(full_rows(y, rows), 0.0, diff.filler);
+            }
+        }
+        for line in first..end {
+            if view.is_hidden(line) {
+                continue;
+            }
+            let top = pos2(text_origin.x, line_y(view, line));
+            if let Some(diff) = &view.diff {
+                let i = diff.lines.partition_point(|(r, _)| r.end <= line);
+                if let Some((r, color)) = diff.lines.get(i)
+                    && r.start <= line
+                {
+                    painter.rect_filled(full_rows(top.y, 1), 0.0, *color);
                 }
+            }
+            let start = doc.rope.line_to_char(line);
+            let text = line_text(&doc.rope, line);
+            let laid = match view.highlight.spans(line) {
+                Some(spans) => metrics.layout_spans(ui, text, spans, text_color),
+                None => metrics.layout(ui, text, text_color),
             };
-            let size = vec2(
-                width,
-                (total_rows as f32 * row_h + row_h).max(viewport.height()),
-            );
-            let rect = Rect::from_min_size(ui.max_rect().min, size);
-            ui.allocate_rect(rect, Sense::hover());
-            let response = ui.interact(rect, id, Sense::click_and_drag());
-            let clip = ui.clip_rect();
-            let text_origin = rect.min + vec2(gutter_w + PAD, 0.0);
-            // The fold markers' column, and the space up to the text.
-            let markers = clip.min.x + gutter_w - marker_w..clip.min.x + gutter_w + PAD;
-
-            on_pointer(
-                ui,
-                doc,
-                view,
-                &metrics,
-                &response,
-                text_origin,
-                clip,
-                markers,
-            );
-            // A middle-click paste may have changed the text.
-            sync(doc, view, wrap, style.tab_width);
-            let n_lines = doc.rope.len_lines();
-
-            let painter = ui.painter();
-            let visuals = ui.visuals();
-            painter.rect_filled(clip, 0.0, visuals.extreme_bg_color);
-
-            let row_at = |y: f32| (y / row_h).max(0.0) as usize;
-            let first = view.row_line(row_at(viewport.min.y), n_lines).0;
-            let end = view.row_line(row_at(viewport.max.y), n_lines).0 + 1;
-            let line_y = |view: &View, line: usize| rect.min.y + view.line_row(line) as f32 * row_h;
-            view.highlight
-                .prepare(ui.ctx(), &doc.rope, first..end, visuals.dark_mode);
-            let (sels, main) = all(doc);
-            let head_line = doc.rope.char_to_line(doc.sel.head);
-            let text_color = visuals.text_color();
-            let match_color = visuals.warn_fg_color.gamma_multiply(0.3);
-            // The other copies of a selection within a line (and not just spaces) show faintly.
-            let copies_of = (sels.len() == 1)
-                .then(|| doc.selected_text())
-                .filter(|s| !s.contains('\n') && !s.trim().is_empty());
-            let copy_color = visuals.selection.bg_fill.gamma_multiply(0.4);
-            let mut cursor_rect = None;
-            let mut other_carets = Vec::new();
-            for line in first..end {
-                if view.is_hidden(line) {
-                    continue;
+            view.max_cols = view
+                .max_cols
+                .max((laid.galley.size().x / char_w).ceil() as usize);
+            let pos_at = |c: usize| top + laid.pos(text, c - start, style.tab_width);
+            let line_end = start + text.len_chars();
+            // Rects covering a highlight, one per screen row. One covering the line break
+            // gets a little tail past the text.
+            let span = |r: &Range<usize>| {
+                if r.start > line_end || r.end <= start {
+                    return Vec::new();
                 }
-                let top = pos2(text_origin.x, line_y(view, line));
-                let start = doc.rope.line_to_char(line);
-                let text = line_text(&doc.rope, line);
-                let laid = match view.highlight.spans(line) {
-                    Some(spans) => metrics.layout_spans(ui, text, spans, text_color),
-                    None => metrics.layout(ui, text, text_color),
-                };
-                view.max_cols = view
-                    .max_cols
-                    .max((laid.galley.size().x / char_w).ceil() as usize);
-                let pos_at = |c: usize| top + laid.pos(text, c - start, style.tab_width);
-                let line_end = start + text.len_chars();
-                // Rects covering a highlight, one per screen row. One covering the line break
-                // gets a little tail past the text.
-                let span = |r: &Range<usize>| {
-                    if r.start > line_end || r.end <= start {
-                        return Vec::new();
-                    }
-                    let (a, b) = (r.start.max(start), r.end.min(line_end));
-                    let tail = if r.end > line_end { char_w * 0.6 } else { 0.0 };
-                    if a == b && tail == 0.0 {
-                        return Vec::new();
-                    }
-                    let (pa, pb) = (pos_at(a), pos_at(b));
-                    let rows = ((pb.y - pa.y) / row_h).round() as usize;
-                    (0..=rows)
-                        .map(|i| {
-                            let y = pa.y + i as f32 * row_h;
-                            let x0 = if i == 0 { pa.x } else { top.x };
-                            let x1 = if i == rows {
-                                pb.x + tail
-                            } else {
-                                let row = ((y - top.y) / row_h).round() as usize;
-                                top.x + laid.galley.rows[row].rect().max.x
-                            };
-                            Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h))
-                        })
-                        .collect()
-                };
-
-                // The selections that touch this line (they're in text order).
-                let from = sels.partition_point(|s| s.range().end < start);
-                let here = (sels[from..].iter().enumerate())
-                    .map(|(i, s)| (from + i, s))
-                    .take_while(|(_, s)| s.range().start <= line_end);
-                let caret_here = |s: &Selection| (start..=line_end).contains(&s.head);
-                if here.clone().any(|(_, s)| s.is_empty() && caret_here(s)) {
-                    let full = Rect::from_min_size(
-                        pos2(clip.min.x, top.y),
-                        vec2(clip.width(), laid.galley.size().y.max(row_h)),
-                    );
-                    painter.rect_filled(full, 0.0, visuals.faint_bg_color);
+                let (a, b) = (r.start.max(start), r.end.min(line_end));
+                let tail = if r.end > line_end { char_w * 0.6 } else { 0.0 };
+                if a == b && tail == 0.0 {
+                    return Vec::new();
                 }
-                if let Some(needle) = &copies_of {
-                    let sel = doc.sel.range();
-                    for c in occurrences(&text.to_string(), needle) {
-                        let c = start + c.start..start + c.end;
-                        if c != sel {
-                            for r in span(&c) {
-                                painter.rect_filled(r, 2.0, copy_color);
-                            }
-                        }
-                    }
-                }
-                let from = matches.partition_point(|m| m.end <= start);
-                for m in matches[from..].iter().take_while(|m| m.start <= line_end) {
-                    for r in span(m) {
-                        painter.rect_filled(r, 2.0, match_color);
-                    }
-                }
-                for (_, s) in here.clone() {
-                    for r in span(&s.range()) {
-                        painter.rect_filled(r, 0.0, visuals.selection.bg_fill);
-                    }
-                }
-                painter.galley(top, laid.galley.clone(), text_color);
-                if style.whitespace {
-                    let weak = visuals.weak_text_color();
-                    let (ink, stroke) = (weak.gamma_multiply(0.6), (1.0, weak.gamma_multiply(0.6)));
-                    let mut d = 0;
-                    for c in text.chars() {
-                        let n = match c {
-                            '\t' => style.tab_width - d % style.tab_width,
-                            _ => 1,
+                let (pa, pb) = (pos_at(a), pos_at(b));
+                let rows = ((pb.y - pa.y) / row_h).round() as usize;
+                (0..=rows)
+                    .map(|i| {
+                        let y = pa.y + i as f32 * row_h;
+                        let x0 = if i == 0 { pa.x } else { top.x };
+                        let x1 = if i == rows {
+                            pb.x + tail
+                        } else {
+                            let row = ((y - top.y) / row_h).round() as usize;
+                            top.x + laid.galley.rows[row].rect().max.x
                         };
-                        if c == ' ' || c == '\t' {
-                            let p = top + laid.pos_display(d);
-                            if !style.wrap && p.x > clip.max.x {
-                                break;
-                            }
-                            let mid = p.y + row_h / 2.0;
-                            if c == ' ' {
-                                painter.circle_filled(pos2(p.x + char_w / 2.0, mid), 1.2, ink);
-                            } else {
-                                // To the tab stop, or the row's end when the tab is wrapped.
-                                let row = ((p.y - top.y) / row_h).round() as usize;
-                                let row_end = top.x + laid.galley.rows[row].rect().max.x;
-                                let x1 = (p.x + n as f32 * char_w).min(row_end) - char_w * 0.2;
-                                let tip = pos2(x1, mid);
-                                let h = (row_h * 0.15).min(x1 - p.x);
-                                painter.line_segment([pos2(p.x + char_w * 0.2, mid), tip], stroke);
-                                painter.line_segment([tip, pos2(x1 - h, mid - h)], stroke);
-                                painter.line_segment([tip, pos2(x1 - h, mid + h)], stroke);
-                            }
+                        Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h))
+                    })
+                    .collect()
+            };
+
+            // The selections that touch this line (they're in text order).
+            let from = sels.partition_point(|s| s.range().end < start);
+            let here = (sels[from..].iter().enumerate())
+                .map(|(i, s)| (from + i, s))
+                .take_while(|(_, s)| s.range().start <= line_end);
+            let caret_here = |s: &Selection| (start..=line_end).contains(&s.head);
+            if here.clone().any(|(_, s)| s.is_empty() && caret_here(s)) {
+                let full = Rect::from_min_size(
+                    pos2(clip.min.x, top.y),
+                    vec2(clip.width(), laid.galley.size().y.max(row_h)),
+                );
+                painter.rect_filled(full, 0.0, visuals.faint_bg_color);
+            }
+            if let Some(needle) = &copies_of {
+                let sel = doc.sel.range();
+                for c in occurrences(&text.to_string(), needle) {
+                    let c = start + c.start..start + c.end;
+                    if c != sel {
+                        for r in span(&c) {
+                            painter.rect_filled(r, 2.0, copy_color);
                         }
-                        d += n;
-                    }
-                    // What saving writes after the line; the last line has none.
-                    if line + 1 < doc.rope.len_lines() && !view.folds.contains(&line) {
-                        let last = laid.galley.rows.last().map_or(Rect::ZERO, |r| r.rect());
-                        let tag_font = FontId::monospace(font.size * 0.7);
-                        let tag = painter.layout_no_wrap(doc.eol.label().into(), tag_font, weak);
-                        let y = top.y + last.min.y + (row_h - tag.size().y) / 2.0;
-                        let at = pos2(top.x + last.max.x + char_w * 0.5, y);
-                        let r = Rect::from_min_size(at, tag.size()).expand2(vec2(2.0, 0.0));
-                        painter.rect_filled(r, 2.0, visuals.widgets.inactive.weak_bg_fill);
-                        painter.galley(at, tag, weak);
                     }
                 }
-                if view.folds.contains(&line) {
-                    // "…" after the text: there's more.
+            }
+            let from = matches.partition_point(|m| m.end <= start);
+            for m in matches[from..].iter().take_while(|m| m.start <= line_end) {
+                for r in span(m) {
+                    painter.rect_filled(r, 2.0, match_color);
+                }
+            }
+            for (_, s) in here.clone() {
+                for r in span(&s.range()) {
+                    painter.rect_filled(r, 0.0, visuals.selection.bg_fill);
+                }
+            }
+            painter.galley(top, laid.galley.clone(), text_color);
+            if style.whitespace {
+                let weak = visuals.weak_text_color();
+                let (ink, stroke) = (weak.gamma_multiply(0.6), (1.0, weak.gamma_multiply(0.6)));
+                let mut d = 0;
+                for c in text.chars() {
+                    let n = match c {
+                        '\t' => style.tab_width - d % style.tab_width,
+                        _ => 1,
+                    };
+                    if c == ' ' || c == '\t' {
+                        let p = top + laid.pos_display(d);
+                        if !style.wrap && p.x > clip.max.x {
+                            break;
+                        }
+                        let mid = p.y + row_h / 2.0;
+                        if c == ' ' {
+                            painter.circle_filled(pos2(p.x + char_w / 2.0, mid), 1.2, ink);
+                        } else {
+                            // To the tab stop, or the row's end when the tab is wrapped.
+                            let row = ((p.y - top.y) / row_h).round() as usize;
+                            let row_end = top.x + laid.galley.rows[row].rect().max.x;
+                            let x1 = (p.x + n as f32 * char_w).min(row_end) - char_w * 0.2;
+                            let tip = pos2(x1, mid);
+                            let h = (row_h * 0.15).min(x1 - p.x);
+                            painter.line_segment([pos2(p.x + char_w * 0.2, mid), tip], stroke);
+                            painter.line_segment([tip, pos2(x1 - h, mid - h)], stroke);
+                            painter.line_segment([tip, pos2(x1 - h, mid + h)], stroke);
+                        }
+                    }
+                    d += n;
+                }
+                // What saving writes after the line; the last line has none.
+                if line + 1 < doc.rope.len_lines() && !view.folds.contains(&line) {
                     let last = laid.galley.rows.last().map_or(Rect::ZERO, |r| r.rect());
-                    let at = pos2(top.x + last.max.x + char_w, top.y + last.min.y);
-                    let r =
-                        Rect::from_min_size(at, vec2(3.0 * char_w, row_h)).shrink2(vec2(0.0, 2.0));
-                    painter.rect_filled(r, 3.0, visuals.widgets.inactive.weak_bg_fill);
-                    let weak = visuals.weak_text_color();
-                    painter.text(r.center(), Align2::CENTER_CENTER, "…", font.clone(), weak);
-                }
-                for (i, s) in here.filter(|(_, s)| caret_here(s)) {
-                    let caret = Rect::from_min_size(pos_at(s.head), vec2(2.0, row_h));
-                    match i == main {
-                        true => cursor_rect = Some(caret),
-                        false => other_carets.push(caret),
-                    }
+                    let tag_font = FontId::monospace(font.size * 0.7);
+                    let tag = painter.layout_no_wrap(doc.eol.label().into(), tag_font, weak);
+                    let y = top.y + last.min.y + (row_h - tag.size().y) / 2.0;
+                    let at = pos2(top.x + last.max.x + char_w * 0.5, y);
+                    let r = Rect::from_min_size(at, tag.size()).expand2(vec2(2.0, 0.0));
+                    painter.rect_filled(r, 2.0, visuals.widgets.inactive.weak_bg_fill);
+                    painter.galley(at, tag, weak);
                 }
             }
+            if view.folds.contains(&line) {
+                // "…" after the text: there's more.
+                let last = laid.galley.rows.last().map_or(Rect::ZERO, |r| r.rect());
+                let at = pos2(top.x + last.max.x + char_w, top.y + last.min.y);
+                let r = Rect::from_min_size(at, vec2(3.0 * char_w, row_h)).shrink2(vec2(0.0, 2.0));
+                painter.rect_filled(r, 3.0, visuals.widgets.inactive.weak_bg_fill);
+                let weak = visuals.weak_text_color();
+                painter.text(r.center(), Align2::CENTER_CENTER, "…", font.clone(), weak);
+            }
+            for (i, s) in here.filter(|(_, s)| caret_here(s)) {
+                let caret = Rect::from_min_size(pos_at(s.head), vec2(2.0, row_h));
+                match i == main {
+                    true => cursor_rect = Some(caret),
+                    false => other_carets.push(caret),
+                }
+            }
+        }
 
-            // The cursor's line may be off screen when it has to be scrolled into view.
-            let cursor_rect = cursor_rect.unwrap_or_else(|| {
-                let start = doc.rope.line_to_char(head_line);
-                let text = line_text(&doc.rope, head_line);
-                let laid = metrics.layout(ui, text, text_color);
-                let top = pos2(text_origin.x, line_y(view, head_line));
-                let p = top + laid.pos(text, doc.sel.head - start, style.tab_width);
-                Rect::from_min_size(p, vec2(2.0, row_h))
-            });
-            if view.reveal_cursor {
-                view.reveal_cursor = false;
-                // Keep the cursor clear of the gutter, which covers the left of the text.
-                let margin = cursor_rect.expand2(vec2(4.0 * char_w, 0.0));
-                ui.scroll_to_rect(margin.with_min_x(margin.min.x - gutter_w - PAD), None);
-            }
-            if focused {
-                for caret in other_carets {
-                    painter.rect_filled(caret, 0.0, visuals.text_cursor.stroke.color);
-                }
-                if view.preedit.is_empty() {
-                    painter.rect_filled(cursor_rect, 0.0, visuals.text_cursor.stroke.color);
-                } else {
-                    let galley = metrics.layout_str(ui, &view.preedit, text_color);
-                    let r = Rect::from_min_size(cursor_rect.min, galley.size());
-                    painter.rect_filled(r, 0.0, visuals.extreme_bg_color);
-                    painter.galley(r.min, galley, text_color);
-                    painter.hline(r.x_range(), r.max.y - 1.0, (1.0, text_color));
-                }
-                ui.ctx().output_mut(|o| {
-                    o.ime = Some(egui::output::IMEOutput {
-                        purpose: egui::IMEPurpose::Normal,
-                        rect: clip,
-                        cursor_rect,
-                        should_interrupt_composition: false,
-                    });
-                });
-            }
-
-            // Line numbers stay put when scrolling sideways, over the text that scrolls under them.
-            let gutter = Rect::from_min_size(clip.min, vec2(gutter_w, clip.height()));
-            painter.rect_filled(gutter, 0.0, visuals.panel_fill);
-            let weak = visuals.weak_text_color();
-            let marker_font = FontId::proportional(font.size * 0.85);
-            for line in (first..end).filter(|&l| !view.is_hidden(l)) {
-                let color = if line == head_line { text_color } else { weak };
-                let y = line_y(view, line);
-                let pos = pos2(gutter.max.x - marker_w - char_w * 0.5, y);
-                painter.text(pos, Align2::RIGHT_TOP, line + 1, font.clone(), color);
-                let marker = if view.folds.contains(&line) {
-                    Some(icon::CARET_RIGHT)
-                } else if foldable(&doc.rope, line, style.tab_width) {
-                    Some(icon::CARET_DOWN)
-                } else {
-                    None
-                };
-                if let Some(marker) = marker {
-                    let at = pos2(gutter.max.x - marker_w * 0.5, y + row_h * 0.5);
-                    painter.text(at, Align2::CENTER_CENTER, marker, marker_font.clone(), weak);
-                }
-            }
+        // The cursor's line may be off screen when it has to be scrolled into view.
+        let cursor_rect = cursor_rect.unwrap_or_else(|| {
+            let start = doc.rope.line_to_char(head_line);
+            let text = line_text(&doc.rope, head_line);
+            let laid = metrics.layout(ui, text, text_color);
+            let top = pos2(text_origin.x, line_y(view, head_line));
+            let p = top + laid.pos(text, doc.sel.head - start, style.tab_width);
+            Rect::from_min_size(p, vec2(2.0, row_h))
         });
+        if view.reveal_cursor {
+            view.reveal_cursor = false;
+            // Keep the cursor clear of the gutter, which covers the left of the text.
+            let margin = cursor_rect.expand2(vec2(4.0 * char_w, 0.0));
+            ui.scroll_to_rect(margin.with_min_x(margin.min.x - gutter_w - PAD), None);
+        }
+        if focused {
+            for caret in other_carets {
+                painter.rect_filled(caret, 0.0, visuals.text_cursor.stroke.color);
+            }
+            if view.preedit.is_empty() {
+                painter.rect_filled(cursor_rect, 0.0, visuals.text_cursor.stroke.color);
+            } else {
+                let galley = metrics.layout_str(ui, &view.preedit, text_color);
+                let r = Rect::from_min_size(cursor_rect.min, galley.size());
+                painter.rect_filled(r, 0.0, visuals.extreme_bg_color);
+                painter.galley(r.min, galley, text_color);
+                painter.hline(r.x_range(), r.max.y - 1.0, (1.0, text_color));
+            }
+            ui.ctx().output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Normal,
+                    rect: clip,
+                    cursor_rect,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
+
+        // Line numbers stay put when scrolling sideways, over the text that scrolls under them.
+        let gutter = Rect::from_min_size(clip.min, vec2(gutter_w, clip.height()));
+        painter.rect_filled(gutter, 0.0, visuals.panel_fill);
+        let weak = visuals.weak_text_color();
+        let marker_font = FontId::proportional(font.size * 0.85);
+        for line in (first..end).filter(|&l| !view.is_hidden(l)) {
+            let color = if line == head_line { text_color } else { weak };
+            let y = line_y(view, line);
+            let pos = pos2(gutter.max.x - marker_w - char_w * 0.5, y);
+            painter.text(pos, Align2::RIGHT_TOP, line + 1, font.clone(), color);
+            let marker = if view.folds.contains(&line) {
+                Some(icon::CARET_RIGHT)
+            } else if view.diff.is_none() && foldable(&doc.rope, line, style.tab_width) {
+                Some(icon::CARET_DOWN)
+            } else {
+                None
+            };
+            if let Some(marker) = marker {
+                let at = pos2(gutter.max.x - marker_w * 0.5, y + row_h * 0.5);
+                painter.text(at, Align2::CENTER_CENTER, marker, marker_font.clone(), weak);
+            }
+        }
+    });
+    view.offset = out.state.clamped_offset();
 }
 
 struct Metrics {
@@ -826,7 +891,7 @@ fn line_text(rope: &Rope, line: usize) -> RopeSlice<'_> {
     trim_eol(rope.line(line))
 }
 
-fn trim_eol(text: RopeSlice) -> RopeSlice {
+pub(crate) fn trim_eol(text: RopeSlice) -> RopeSlice {
     let len = text.len_chars();
     if len > 0 && text.char(len - 1) == '\n' {
         text.slice(..len - 1)

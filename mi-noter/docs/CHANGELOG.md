@@ -4,6 +4,12 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+### Added
+
+- Compare (Tools > Compare With… or the columns button): click another tab to see both side
+  by side, the different lines marked and the same ones lined up, scrolling together. You
+  can edit both sides there; Ctrl+S saves the side you're in.
+
 ## 0.14.0 (2026-12-18)
 
 ### Added

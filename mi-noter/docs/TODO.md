@@ -34,7 +34,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
       line.
 - [ ] Tools > Generate hashes of text: MD5, SHA-1, SHA-256, SHA-512, CRC32. Of the selection,
       the document or files: to decide.
-- [ ] Compare files.
+- [x] Compare files (v1): pick the other tab, side by side, lines marked, editable.
 - [x] Highlight all other copies of the selected text faintly (after a double-click or any
       other selection).
 - [x] Plot data (v1): JSON / JSON lines / CSV, X / Y / Split by, lines and points, time axis,
@@ -50,6 +50,14 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [ ] Refresh a plot tab from its source tab, and update it live while the source is tailed.
 - [ ] Save as SVG (sharp at any size, for documents).
 - [ ] Columns pulled out of log lines with a regex (named groups become columns).
+
+## Compare: later
+
+- [ ] Mark the changed words within changed lines.
+- [ ] Previous / next difference buttons and keys.
+- [ ] Ignore whitespace and case.
+- [ ] Copy a block to the other side (arrows between the panes).
+- [ ] Diff in a job for huge files.
 
 ## Phase 3 (pick from)
 

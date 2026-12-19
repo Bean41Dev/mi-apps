@@ -31,3 +31,4 @@ egui_plot = "0.39"
 csv = "1"
 png = "0.18"
 serde_json = { version = "1", features = ["preserve_order"] }
+similar = { version = "3.3.0", default-features = false, features = ["std"] }

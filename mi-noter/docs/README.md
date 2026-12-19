@@ -138,6 +138,14 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
     a legend entry hides that series. "Save as PNG…" captures the charts as drawn;
     "Copy data as CSV" copies chart, series, x, y. The data is copied when plotting, so
     editing the file doesn't change the chart. Plot tabs aren't saved or restored.
+- **Compare** (Tools > Compare With… or the columns button at the end of the toolbar), then
+  click the tab to compare with (Esc or Cancel stops):
+  - A tab (`a.txt ↔ b.txt`) shows both side by side: changed lines in blue, lines only on
+    the left in red, only on the right in green, with empty rows so the same text lines up.
+    Both sides scroll together; the count of differences is above them.
+  - The sides are the tabs themselves: editing here edits them (they show ● as usual) and
+    the marks follow. Ctrl+S saves the side last clicked or typed in, as do the Edit menu's
+    commands. The sides don't wrap or fold. Compare tabs aren't saved or restored.
 - **Status bar**: Ln/Col of the main caret with the total lines (`Ln 12/340, Col 5`; a click
   opens Go to line), how many carets when there are several,
   selection length (and lines), zoom, Read-only, line endings (LF,
@@ -250,6 +258,7 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
 | `session.rs` | `Session`: the tabs open at quit (files and backups of unsaved text) and the active one, read at start and written on exit; the window's size (`Window`) |
+| `compare.rs` | Compare: the line diff (with [`similar`](https://docs.rs/similar)) into each side's marks and empty rows (`editor::Diff`), the compare tab (`CompareTab`) and its two panes scrolling together |
 | `plot.rs` | Plot Data: JSON / JSON lines / CSV into `Table`s with column kinds, ISO times, the dialog (`Dialog` → `Chart`), plot tabs (`PlotTab`, drawn with [`egui_plot`](https://docs.rs/egui_plot)) and the time axis grid |
 | `settings.rs` | `Settings`: load, parse, save |
 
@@ -359,6 +368,9 @@ Also:
   the last few seconds; a tab's whole text is written each time (slow for huge files). A
   file changed by another program while mi-noter was closed gets the unsaved text on top
   without a warning (Ctrl+Z shows the new version on disk).
+- Compare marks whole lines (not the changed words in them), and diffs on the UI thread after
+  each edit (cut short after 100 ms for huge, very different files, which marks more than
+  needed). Folds made in a tab open when its text is edited in a compare tab.
 - Plot data: times show in UTC; the data is read on the UI thread (tens of ms for a few MB);
   records holding long arrays make very wide tables; Save as PNG captures what's on screen
   (scrolled-away charts aren't in it).

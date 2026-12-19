@@ -175,9 +175,10 @@ pub struct Doc {
     /// The top undo group when the file was last saved (None: nothing to undo).
     saved: Option<u64>,
     next_group: u64,
-    /// Since `take_changed` was last called: the first char that changed, and how many chars
-    /// at the end are unchanged.
+    /// Since version `changed_from`: the first char that changed, and how many chars at the
+    /// end are unchanged.
     changed: Option<(usize, usize)>,
+    changed_from: u64,
     /// The file on disk as last read or saved; a different stamp means another program
     /// changed it.
     pub disk: Option<Stamp>,
@@ -200,6 +201,7 @@ impl Doc {
             saved: None,
             next_group: 1,
             changed: None,
+            changed_from: 0,
             disk: None,
         }
     }
@@ -436,10 +438,20 @@ impl Doc {
         });
     }
 
-    /// Where the text changed since the last call, for caches of what's around it: the first
-    /// changed char, and how many chars at the end are unchanged.
-    pub fn take_changed(&mut self) -> Option<(usize, usize)> {
-        self.changed.take()
+    /// Where the text changed since version `seen`, for a cache of what's around it: the
+    /// first changed char, and how many chars at the end are unchanged. None when it hasn't.
+    /// The changes are tracked for one cache at a time: one that missed some, because another
+    /// cache of the same text (a compare pane) took them, gets the whole text as changed.
+    pub fn changes_since(&mut self, seen: u64) -> Option<(usize, usize)> {
+        if seen == self.version {
+            return None;
+        }
+        let changed = self.changed.take();
+        let from = std::mem::replace(&mut self.changed_from, self.version);
+        match from == seen {
+            true => changed,
+            false => Some((0, 0)),
+        }
     }
 
     /// Ends the current run of typing, so the next edit is a separate undo step.
@@ -524,6 +536,34 @@ mod tests {
         for c in text.chars() {
             d.replace(d.sel.range(), &c.to_string(), EditKind::Typing);
         }
+    }
+
+    #[test]
+    fn a_cache_that_missed_changes_gets_the_whole_text() {
+        let mut d = doc("one\ntwo\n");
+        // Two caches of the text (a tab and a compare pane), both up to date at version 0.
+        let (mut tab, mut pane) = (0, 0);
+        d.replace(4..7, "TWO", EditKind::Other);
+        assert_eq!(
+            d.changes_since(pane),
+            Some((4, 1)),
+            "where the pane's edit was"
+        );
+        pane = d.version;
+        assert_eq!(d.changes_since(pane), None);
+        assert_eq!(
+            d.changes_since(tab),
+            Some((0, 0)),
+            "the pane took them: all of it"
+        );
+        tab = d.version;
+        d.replace(0..0, "x", EditKind::Other);
+        assert_eq!(
+            d.changes_since(tab),
+            Some((0, 8)),
+            "the tab's own edit again"
+        );
+        assert_eq!(d.changes_since(pane), Some((0, 0)));
     }
 
     #[test]

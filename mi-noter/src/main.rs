@@ -1,3 +1,4 @@
+mod compare;
 mod doc;
 mod editor;
 mod files;
@@ -162,6 +163,8 @@ enum Command {
     Whitespace,
     /// Tools > Plot Data: chart the active tab's data.
     Plot,
+    /// Tools > Compare With: start (or stop) picking the tab to compare the active one with.
+    Compare,
     /// Save with these line endings from now on.
     LineEndings(LineEnding),
     /// Save in this encoding from now on.
@@ -229,6 +232,8 @@ struct Tab {
     tail: bool,
     /// A tab of charts instead of text; its document stays empty and read-only.
     plot: Option<plot::PlotTab>,
+    /// A tab comparing two others, the same way.
+    compare: Option<compare::CompareTab>,
     /// The backup of its unsaved text, once written.
     kept: Option<Kept>,
 }
@@ -266,9 +271,17 @@ enum DiskAnswer {
 }
 
 impl Tab {
+    /// Not a plot or compare tab.
+    fn is_text(&self) -> bool {
+        self.plot.is_none() && self.compare.is_none()
+    }
+
     fn title(&self) -> String {
         if let Some(plot) = &self.plot {
             return plot.name.clone();
+        }
+        if let Some(compare) = &self.compare {
+            return compare.name.clone();
         }
         match &self.doc.path {
             Some(path) => path.file_name().map_or_else(
@@ -558,6 +571,8 @@ struct App {
     plot_dialog: Option<plot::Dialog>,
     /// Plot tabs made so far, for their names.
     plots: usize,
+    /// Picking the tab to compare this one with (Tools > Compare With).
+    comparing: Option<u64>,
     /// Writes the backups of unsaved text and the session file.
     keeper: session::Keeper,
     /// Where they go; None keeps nothing (tests, or no home folder), and quitting asks.
@@ -620,6 +635,7 @@ impl App {
             window: session::Window::default(),
             plot_dialog: None,
             plots: 0,
+            comparing: None,
             keep_paths: None,
             keep_key: 0,
             keep_due: None,
@@ -865,13 +881,47 @@ impl App {
         self.tabs.iter().position(|t| t.id == id)
     }
 
+    /// The tab that saving and the Edit menu act on: the active one, or in a compare tab,
+    /// the side last clicked or typed in.
+    fn target(&self) -> usize {
+        match &self.tab().compare {
+            Some(c) => self.index(c.sides[c.focus]).unwrap_or(self.active),
+            None => self.active,
+        }
+    }
+
+    /// Compares tab `from` (left) with tab `to` (right) in a new tab.
+    fn add_compare(&mut self, from: usize, to: usize) {
+        let (a, b) = (&self.tabs[from], &self.tabs[to]);
+        let name = format!("{} ↔ {}", a.title(), b.title());
+        // The two ids after the tab's own keep the sides' scroll positions.
+        let panes = [self.next_id + 1, self.next_id + 2];
+        let compare = compare::CompareTab::new(name, [a.id, b.id], panes, [&a.doc, &b.doc]);
+        let mut doc = Doc::new(None);
+        doc.read_only = Some("A comparison".into());
+        self.tabs.push(Tab {
+            id: self.next_id,
+            doc,
+            view: editor::View::default(),
+            untitled: 0,
+            busy: false,
+            disk_notice: None,
+            tail: false,
+            kept: None,
+            plot: None,
+            compare: Some(compare),
+        });
+        self.next_id += 3;
+        self.active = self.tabs.len() - 1;
+    }
+
     /// Opens `doc` in a new tab, or, for a file or restored text, in place of a fresh empty
     /// "Untitled" one.
     fn add_tab(&mut self, doc: Doc, max_cols: usize) {
         let replace = self
             .tabs
             .get(self.active)
-            .is_some_and(|t| t.doc.is_pristine() && !t.busy && t.plot.is_none())
+            .is_some_and(|t| t.doc.is_pristine() && !t.busy && t.is_text())
             && (doc.path.is_some() || !doc.is_pristine());
         let untitled = match (&doc.path, replace) {
             // Restored text takes the empty tab's number too.
@@ -901,6 +951,7 @@ impl App {
             tail: false,
             kept: None,
             plot: None,
+            compare: None,
         };
         self.next_id += 1;
         if replace {
@@ -991,6 +1042,7 @@ impl App {
                 charts: vec![chart],
                 area: egui::Rect::NOTHING,
             }),
+            compare: None,
         });
         self.next_id += 1;
         self.active = self.tabs.len() - 1;
@@ -1299,12 +1351,13 @@ impl App {
                 let folder = files::dialog_folder(self.tab().doc.path.as_deref());
                 self.jobs.pick(Pick::Open, folder, String::new());
             }
-            Command::Save => self.save(id, false),
-            Command::SaveAs => self.save(id, true),
+            Command::Save => self.save(self.tabs[self.target()].id, false),
+            Command::SaveAs => self.save(self.tabs[self.target()].id, true),
             Command::Close => self.close(id),
             Command::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Command::Undo | Command::Redo => {
-                let tab = self.tab_mut();
+                let target = self.target();
+                let tab = &mut self.tabs[target];
                 if command == Command::Undo {
                     tab.doc.undo();
                 } else {
@@ -1312,10 +1365,16 @@ impl App {
                 }
                 tab.view.reveal();
             }
-            Command::Cut => editor::cut(ctx, &mut self.tabs[self.active].doc),
-            Command::Copy => editor::copy(ctx, &self.tab().doc),
+            Command::Cut => {
+                let target = self.target();
+                editor::cut(ctx, &mut self.tabs[target].doc);
+            }
+            Command::Copy => editor::copy(ctx, &self.tabs[self.target()].doc),
             Command::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
-            Command::SelectAll => editor::select_all(&mut self.tab_mut().doc),
+            Command::SelectAll => {
+                let target = self.target();
+                editor::select_all(&mut self.tabs[target].doc);
+            }
             Command::Find | Command::Replace => {
                 let tab = &self.tabs[self.active];
                 self.find.open(&tab.doc, command == Command::Replace);
@@ -1332,9 +1391,15 @@ impl App {
             Command::FindNext => self.pending_step = Some(true),
             Command::FindPrevious => self.pending_step = Some(false),
             Command::GoToLine => self.goto = Some(String::new()),
+            Command::Compare => {
+                self.comparing = match self.comparing {
+                    Some(_) => None,
+                    None => self.tab().is_text().then_some(id),
+                };
+            }
             Command::Plot => {
                 let tab = self.tab();
-                if tab.plot.is_none() {
+                if tab.is_text() {
                     // A selection of several lines plots only that (a table has two rows or
                     // more), so a leftover find match doesn't hide the file's data.
                     // shortcut: read on the UI thread, tens of ms for a few MB; move it to a
@@ -1489,6 +1554,7 @@ impl App {
             });
             ui.menu_button("Tools", |ui| {
                 item(ui, "Plot Data…", "", Command::Plot);
+                item(ui, "Compare With…", "", Command::Compare);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
@@ -1510,7 +1576,8 @@ impl App {
     fn toolbar(&self, ui: &mut egui::Ui) -> Option<Command> {
         let tab = self.tab();
         let doc = &tab.doc;
-        let can_save = doc.is_dirty() && doc.read_only.is_none();
+        let saves = &self.tabs[self.target()].doc;
+        let can_save = saves.is_dirty() && saves.read_only.is_none();
         let mut command = None;
         ui.horizontal(|ui| {
             // `toggle`: Some(on) for buttons that stay pressed while on.
@@ -1559,7 +1626,7 @@ impl App {
             let (enabled, on) = (doc.path.is_some(), Some(tab.tail));
             button(ui, icon::QUEUE, "Tail file", enabled, on, Command::Tail);
             ui.separator();
-            let enabled = tab.plot.is_none();
+            let enabled = tab.is_text();
             button(
                 ui,
                 icon::CHART_SCATTER,
@@ -1568,6 +1635,9 @@ impl App {
                 None,
                 Command::Plot,
             );
+            let on = Some(self.comparing.is_some());
+            let hint = "Compare with another tab";
+            button(ui, icon::TEXT_COLUMNS, hint, enabled, on, Command::Compare);
         });
         command
     }
@@ -1597,7 +1667,15 @@ impl App {
             });
         });
         if let Some(i) = activate {
-            self.active = i;
+            match self.comparing.and_then(|from| self.index(from)) {
+                // The tab to compare with: another text tab.
+                Some(from) if from != i && self.tabs[i].is_text() => {
+                    self.comparing = None;
+                    self.add_compare(from, i);
+                }
+                Some(_) => {}
+                None => self.active = i,
+            }
         }
         if let Some(id) = close {
             self.close(id);
@@ -1608,7 +1686,7 @@ impl App {
     /// The status bar; a click on Ln/Col asks for Go to line, the line-endings menu for
     /// other line endings.
     fn status_bar(&self, ui: &mut egui::Ui) -> Option<Command> {
-        if self.tab().plot.is_some() {
+        if !self.tab().is_text() {
             return None;
         }
         let doc = &self.tab().doc;
@@ -2009,6 +2087,26 @@ impl eframe::App for App {
         {
             self.run(&ctx, Command::New);
         }
+        if let Some(from) = self.comparing {
+            match self.index(from) {
+                Some(i) => {
+                    let text = format!("Click the tab to compare {} with.", self.tabs[i].title());
+                    let cancel = egui::Panel::top("compare_pick")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(text);
+                                ui.button("Cancel").clicked()
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if cancel || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                        self.comparing = None;
+                    }
+                }
+                None => self.comparing = None,
+            }
+        }
         if let Some(command) = egui::Panel::bottom("status")
             .show(ui, |ui| self.status_bar(ui))
             .inner
@@ -2054,7 +2152,7 @@ impl eframe::App for App {
                 tab.view.reveal();
             }
         }
-        if self.find.open && tab.plot.is_none() {
+        if self.find.open && tab.is_text() {
             let action = egui::Panel::bottom("find")
                 .show(ui, |ui| self.find.ui(ui, &tab.doc, &matches))
                 .inner;
@@ -2084,7 +2182,18 @@ impl eframe::App for App {
             wrap: self.settings.word_wrap,
             whitespace: self.settings.show_whitespace,
         };
-        let tab = &mut self.tabs[self.active];
+        // A compare tab works on its sides' documents too.
+        let sides = (self.tab().compare.as_ref())
+            .and_then(|c| Some([self.index(c.sides[0])?, self.index(c.sides[1])?]));
+        let titles = sides.map(|s| s.map(|i| self.tabs[i].title()));
+        let (tab, compared) = match sides {
+            Some([a, b]) => {
+                let [tab, a, b] = (self.tabs.get_disjoint_mut([self.active, a, b]))
+                    .expect("a compare tab and its sides are three tabs");
+                (tab, Some([&mut a.doc, &mut b.doc]))
+            }
+            None => (&mut self.tabs[self.active], None),
+        };
         // Save As may have given it another kind of file.
         if tab.view.highlight.path() != tab.doc.path.as_deref() {
             tab.view.highlight =
@@ -2099,6 +2208,17 @@ impl eframe::App for App {
                     egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
                         save_png = matches!(plot.show(ui, tab.id), plot::TabAction::SavePng);
                     });
+                    return;
+                }
+                if let Some(cmp) = &mut tab.compare {
+                    match (compared, titles) {
+                        (Some(docs), Some(titles)) => {
+                            compare::show(ui, cmp, docs, titles, &style, editor_id());
+                        }
+                        _ => {
+                            ui.weak("A tab of this comparison was closed.");
+                        }
+                    }
                     return;
                 }
                 if let Some(reason) = &tab.doc.read_only {
@@ -2123,8 +2243,15 @@ impl eframe::App for App {
                 .pick(Pick::Png(self.tab().id), files::dialog_folder(None), name);
         }
         // Typing goes to the editor unless something else (the find field) has the focus.
-        if !modal && self.tab().plot.is_none() && ctx.memory(|m| m.focused().is_none()) {
-            ctx.memory_mut(|m| m.request_focus(editor_id()));
+        if !modal && ctx.memory(|m| m.focused().is_none()) {
+            let tab = self.tab();
+            let id = match &tab.compare {
+                Some(cmp) => Some(compare::pane_id(editor_id(), cmp.focus)),
+                None => tab.plot.is_none().then(editor_id),
+            };
+            if let Some(id) = id {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
         }
 
         if let Some(answer) = disk_answer {
@@ -2668,6 +2795,79 @@ mod tests {
         assert_eq!(app.font_size(), MIN_FONT);
         app.run(&ctx, Command::ZoomIn);
         assert!(app.font_size() > MIN_FONT);
+    }
+
+    #[test]
+    fn compare_scrolls_its_sides_together_and_edits_and_saves_them() {
+        let (ctx, mut app) = app();
+        let dir = std::env::temp_dir().join(format!("mi-noter-compare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        let lines: Vec<String> = (0..200).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&a, lines.concat()).unwrap();
+        let mut other = lines.clone();
+        other[5] = "changed\n".into();
+        other.insert(100, "added\n".into());
+        std::fs::write(&b, other.concat()).unwrap();
+        app.open_path(a.clone());
+        app.open_path(b.clone());
+        wait_for_loads(&mut app);
+        let (a_id, b_id) = (app.tabs[0].id, app.tabs[1].id);
+        app.active = 0;
+        let mut frames = Frames { ctx, time: 0.0 };
+        frames.run(&mut app, vec![]);
+        app.run(&frames.ctx.clone(), Command::Compare);
+        frames.run(&mut app, vec![]);
+        let tab = frames.ctx.read_response(egui::Id::unique(("tab", b_id)));
+        frames.click(
+            &mut app,
+            tab.unwrap().rect.left_center() + egui::vec2(10.0, 0.0),
+        );
+        assert_eq!(app.tab().title(), "a.txt ↔ b.txt");
+        assert!(app.comparing.is_none());
+        frames.run(&mut app, vec![]);
+        assert_eq!(app.tab().compare.as_ref().unwrap().differences, 2);
+
+        // The wheel over the left side scrolls the right one along.
+        let pane = |frames: &Frames, k| {
+            let id = compare::pane_id(editor_id(), k);
+            frames.ctx.read_response(id).unwrap().rect
+        };
+        let left = pane(&frames, 0);
+        frames.run(
+            &mut app,
+            vec![egui::Event::PointerMoved(
+                left.min + egui::vec2(100.0, 100.0),
+            )],
+        );
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -500.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        frames.run(&mut app, vec![wheel]);
+        frames.run(&mut app, vec![]);
+        frames.run(&mut app, vec![]);
+        let views = &app.tab().compare.as_ref().unwrap().views;
+        let (l, r) = (views[0].offset, views[1].offset);
+        assert!(l.y > 100.0, "the left side scrolled: {l:?}");
+        assert_eq!(l, r, "the right side follows");
+
+        // Typing on the right edits b; Save saves the side typed in.
+        let right = pane(&frames, 1);
+        frames.click(&mut app, egui::pos2(right.min.x + 100.0, 200.0));
+        frames.run(&mut app, vec![egui::Event::Text("x".into())]);
+        assert_eq!(app.tab().compare.as_ref().unwrap().focus, 1);
+        let dirty = |app: &App, id| app.tabs[app.index(id).unwrap()].doc.is_dirty();
+        assert!(dirty(&app, b_id) && !dirty(&app, a_id));
+        app.run(&frames.ctx.clone(), Command::Save);
+        wait_until(&mut app, |app| !dirty(app, b_id));
+        let saved = std::fs::read_to_string(&b).unwrap();
+        assert!(saved.contains('x') && saved != other.concat());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), lines.concat());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -16,7 +16,8 @@
 - [ ] Effects: blur, sharpen.
 - [ ] Magic wand and lasso selection.
 - [ ] Gradients.
-- [ ] Rotate (90° steps) and flip, of the picture and of a selection.
+- [x] Rotate the picture (45° steps or any whole degree, with a preview).
+- [ ] Flip, and rotating a selection.
 - [ ] Text.
 - [ ] Several pictures in tabs.
 - [ ] A history panel.

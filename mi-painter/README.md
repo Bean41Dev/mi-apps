@@ -23,8 +23,8 @@ a maze of menus.
 - **Undo and redo** for everything, a whole stroke at a time.
 - **Zoom** with Ctrl+wheel around the pointer, Ctrl+plus/minus, actual size (Ctrl+0) and fit
   to window (Ctrl+B); a pixel grid for close-up work. The wheel and the middle button pan.
-- **Image**: resize (with smooth scaling), canvas size (with where the picture goes), crop to
-  selection.
+- **Image**: resize (with smooth scaling), canvas size (with where the picture goes), rotate
+  (45° steps or any angle, with a preview), crop to selection.
 - **Files**: open and save PNG, JPEG (with a quality choice) and BMP; drop files on the
   window to open them. Asks before unsaved changes are lost.
 - **Settings**: light, dark or system theme.

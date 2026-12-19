@@ -72,7 +72,10 @@ complicated.
 - **Image**: Crop to Selection (Ctrl+Shift+X), Resize (Ctrl+R; keeps proportions unless
   told not to, scaled with Catmull-Rom on premultiplied alpha so transparent edges stay
   clean), Canvas Size (Ctrl+Shift+R; where the picture goes in a 3×3 grid, new space
-  transparent).
+  transparent), Rotate (clockwise: 45° steps as buttons, or any whole degree 0–359, with a
+  preview turned from a 160-pixel copy and the new size). Quarter turns move pixels
+  exactly; other angles grow the canvas to fit, with transparent corners, sampled
+  bilinearly on premultiplied alpha. One undo step.
 - **Status bar**: the pixel under the pointer, the selection's size, the picture's size and
   the zoom.
 - **Settings** (gear): theme and the update check; the version label and in-app updates
@@ -141,7 +144,10 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 
 ## Known limitations
 
-- One layer; no rotate or flip, no text, no adjustments or effects yet (see TODO.md).
+- One layer; no flip, no rotating a selection, no text, no adjustments or effects yet (see
+  TODO.md).
+- Rotating a big picture by an angle that isn't a quarter turn takes a moment, on the UI
+  thread.
 - Selections are drawn as rectangles; other shapes come from adding, taking away and
   inverting (no magic wand or lasso yet).
 - Some desktops use Alt+drag to move windows; there, taking away from a selection needs

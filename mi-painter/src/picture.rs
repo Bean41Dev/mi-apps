@@ -206,10 +206,102 @@ impl Picture {
         out
     }
 
+    /// Turned `degrees` clockwise. Quarter turns move pixels exactly; other angles make the
+    /// canvas fit the turned picture (corners transparent), sampled smoothly.
+    pub fn rotated(&self, degrees: u32) -> Picture {
+        let (w, h) = (self.w, self.h);
+        let quarter = |nw: usize, nh: usize, src: &dyn Fn(usize, usize) -> (usize, usize)| {
+            let mut out = Picture::new(nw, nh, CLEAR);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let (sx, sy) = src(x, y);
+                    out.set(x, y, self.get(sx, sy));
+                }
+            }
+            out
+        };
+        match degrees % 360 {
+            0 => self.clone(),
+            90 => quarter(h, w, &|x, y| (y, h - 1 - x)),
+            180 => quarter(w, h, &|x, y| (w - 1 - x, h - 1 - y)),
+            270 => quarter(h, w, &|x, y| (w - 1 - y, x)),
+            d => {
+                let (nw, nh) = rotated_size(w, h, d);
+                let (sin, cos) = (d as f32).to_radians().sin_cos();
+                let pre: Vec<[f32; 4]> = (self.px.iter())
+                    .map(|&p| {
+                        let a = p[3] as f32 / 255.0;
+                        [
+                            p[0] as f32 * a,
+                            p[1] as f32 * a,
+                            p[2] as f32 * a,
+                            p[3] as f32,
+                        ]
+                    })
+                    .collect();
+                let at =
+                    |x: isize, y: isize| match x >= 0 && y >= 0 && x < w as isize && y < h as isize
+                    {
+                        true => pre[y as usize * w + x as usize],
+                        false => [0.0; 4],
+                    };
+                let (cx, cy, ncx, ncy) = (
+                    w as f32 / 2.0,
+                    h as f32 / 2.0,
+                    nw as f32 / 2.0,
+                    nh as f32 / 2.0,
+                );
+                let mut out = Picture::new(nw, nh, CLEAR);
+                for y in 0..nh {
+                    for x in 0..nw {
+                        // Back from the output pixel's centre to the source (the inverse turn),
+                        // then between the four nearest source pixels.
+                        let (ox, oy) = (x as f32 + 0.5 - ncx, y as f32 + 0.5 - ncy);
+                        let sx = ox * cos + oy * sin + cx - 0.5;
+                        let sy = -ox * sin + oy * cos + cy - 0.5;
+                        let (x0, y0) = (sx.floor(), sy.floor());
+                        let (fx, fy) = (sx - x0, sy - y0);
+                        let (x0, y0) = (x0 as isize, y0 as isize);
+                        let mut c = [0.0f32; 4];
+                        for (dx, dy, wt) in [
+                            (0, 0, (1.0 - fx) * (1.0 - fy)),
+                            (1, 0, fx * (1.0 - fy)),
+                            (0, 1, (1.0 - fx) * fy),
+                            (1, 1, fx * fy),
+                        ] {
+                            let p = at(x0 + dx, y0 + dy);
+                            for i in 0..4 {
+                                c[i] += p[i] * wt;
+                            }
+                        }
+                        if c[3] >= 0.5 {
+                            let a = c[3] / 255.0;
+                            let ch = |v: f32| (v / a).round().clamp(0.0, 255.0) as u8;
+                            out.set(x, y, [ch(c[0]), ch(c[1]), ch(c[2]), c[3].round() as u8]);
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+
     /// Whether any pixel isn't fully opaque (saving as JPEG puts those on white).
     pub fn has_transparency(&self) -> bool {
         self.px.iter().any(|p| p[3] < 255)
     }
+}
+
+/// The canvas a `w` × `h` picture needs turned `degrees` clockwise.
+pub fn rotated_size(w: usize, h: usize, degrees: u32) -> (usize, usize) {
+    let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    // Without float noise making 10.0000001 into 11.
+    let fit = |v: f32| ((v - 1e-3).ceil() as usize).max(1);
+    (
+        fit(w as f32 * cos + h as f32 * sin),
+        fit(w as f32 * sin + h as f32 * cos),
+    )
 }
 
 fn premultiply([r, g, b, a]: Rgba) -> Rgba {
@@ -280,6 +372,37 @@ mod tests {
         assert_eq!(
             (bigger.get(2, 3), bigger.get(0, 0)),
             ([1, 2, 3, 255], CLEAR)
+        );
+    }
+
+    #[test]
+    fn quarter_turns_move_pixels_exactly_and_others_fit_the_canvas() {
+        // A 3 × 2 picture with its top left red: clockwise it goes to the top right.
+        let red = [255, 0, 0, 255];
+        let mut p = Picture::new(3, 2, WHITE);
+        p.set(0, 0, red);
+        let r90 = p.rotated(90);
+        assert_eq!((r90.w, r90.h, r90.get(1, 0)), (2, 3, red));
+        let r180 = p.rotated(180);
+        assert_eq!((r180.w, r180.h, r180.get(2, 1)), (3, 2, red));
+        let r270 = p.rotated(270);
+        assert_eq!((r270.w, r270.h, r270.get(0, 2)), (2, 3, red));
+        let around = p.rotated(90).rotated(90).rotated(90).rotated(90);
+        assert_eq!(around, p);
+        assert_eq!(p.rotated(360), p);
+
+        assert_eq!(rotated_size(10, 10, 45), (15, 15));
+        assert_eq!(rotated_size(10, 4, 90), (4, 10));
+        let turned = Picture::new(10, 10, red).rotated(45);
+        assert_eq!((turned.w, turned.h), (15, 15));
+        assert_eq!(turned.get(7, 7), red, "the middle stays");
+        assert_eq!(turned.get(0, 0), CLEAR, "the new corners are transparent");
+        // Along the edges: partly covered, never a dark fringe.
+        assert!(
+            turned
+                .px
+                .iter()
+                .all(|c| c[3] == 0 || (c[0] == 255 && c[1] == 0))
         );
     }
 

@@ -104,6 +104,7 @@ enum Command {
     Crop,
     Resize,
     CanvasSize,
+    Rotate,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -237,6 +238,12 @@ enum Dialog {
         h: usize,
         /// Where the picture goes: 0..3 across, 0..3 down.
         anchor: (usize, usize),
+    },
+    /// Clockwise, 0..360; the preview is turned from a small copy of the picture.
+    Rotate {
+        angle: u32,
+        thumb: Picture,
+        preview: Option<(u32, egui::TextureHandle)>,
     },
     Jpeg(PathBuf),
     Unsaved(After),
@@ -513,6 +520,19 @@ impl App {
                     anchor: (1, 1),
                 });
             }
+            Command::Rotate => {
+                let pic = &self.doc.pic;
+                let scale = (160.0 / pic.w.max(pic.h) as f32).min(1.0);
+                let (w, h) = (
+                    (pic.w as f32 * scale).round(),
+                    (pic.h as f32 * scale).round(),
+                );
+                self.dialog = Some(Dialog::Rotate {
+                    angle: 90,
+                    thumb: pic.resized((w as usize).max(1), (h as usize).max(1)),
+                    preview: None,
+                });
+            }
             Command::ZoomIn => self.canvas.zoom_in(true),
             Command::ZoomOut => self.canvas.zoom_in(false),
             Command::ActualSize => self.canvas.actual_size(),
@@ -593,6 +613,7 @@ impl App {
                 item(ui, "Crop to Selection", "Ctrl+Shift+X", Command::Crop);
                 item(ui, "Resize…", "Ctrl+R", Command::Resize);
                 item(ui, "Canvas Size…", "Ctrl+Shift+R", Command::CanvasSize);
+                item(ui, "Rotate…", "", Command::Rotate);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
@@ -941,6 +962,41 @@ impl App {
                     });
                     buttons(ui, "OK", None);
                 }
+                Dialog::Rotate {
+                    angle,
+                    thumb,
+                    preview,
+                } => {
+                    ui.strong("Rotate picture clockwise");
+                    ui.horizontal(|ui| {
+                        for a in (45..360).step_by(45) {
+                            ui.selectable_value(angle, a, format!("{a}°"));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Angle");
+                        ui.add(egui::DragValue::new(angle).range(0..=359).suffix("°"));
+                    });
+                    if preview.as_ref().is_none_or(|(a, _)| a != angle) {
+                        let turned = thumb.rotated(*angle);
+                        let image = turned.color_image(turned.area());
+                        let tex = ui.ctx().load_texture(
+                            "rotate_preview",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        *preview = Some((*angle, tex));
+                    }
+                    if let Some((_, tex)) = preview {
+                        preview_box(ui, tex);
+                    }
+                    let (w, h) = picture::rotated_size(self.doc.pic.w, self.doc.pic.h, *angle);
+                    ui.label(format!("New size: {w} × {h}"));
+                    if *angle % 90 != 0 {
+                        ui.weak("The canvas grows to fit; the new corners are transparent.");
+                    }
+                    buttons(ui, "Rotate", None);
+                }
                 Dialog::Jpeg(path) => {
                     ui.strong(format!(
                         "Save {} as JPEG",
@@ -1034,6 +1090,12 @@ impl App {
                     self.doc.replace(grown);
                 }
             }
+            (Dialog::Rotate { angle, .. }, _) => {
+                if angle % 360 != 0 {
+                    let turned = self.doc.pic.rotated(angle);
+                    self.doc.replace(turned);
+                }
+            }
             (Dialog::Jpeg(path), _) => self.write(path),
             (Dialog::PathBox(pick, text), _) => {
                 let path = PathBuf::from(text.trim());
@@ -1110,6 +1172,29 @@ fn parse_hex(text: &str) -> Option<Rgba> {
         8 => Some([byte(0)?, byte(2)?, byte(4)?, byte(6)?]),
         _ => None,
     }
+}
+
+/// A picture shrunk to fit a 180-point box, on a checkerboard for its transparent parts.
+fn preview_box(ui: &mut egui::Ui, tex: &egui::TextureHandle) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(180.0, 180.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let (light, dark) = (egui::Color32::from_gray(204), egui::Color32::from_gray(153));
+    for row in 0..(rect.height() / 8.0).ceil() as usize {
+        for col in 0..(rect.width() / 8.0).ceil() as usize {
+            let at = rect.min + egui::vec2(col as f32, row as f32) * 8.0;
+            let color = if (row + col) % 2 == 0 { light } else { dark };
+            painter.rect_filled(
+                egui::Rect::from_min_size(at, egui::vec2(8.0, 8.0)),
+                0.0,
+                color,
+            );
+        }
+    }
+    let size = tex.resolution_vec2();
+    let scale = (rect.width() / size.x).min(rect.height() / size.y);
+    let shown = egui::Rect::from_center_size(rect.center(), size * scale);
+    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    painter.image(tex.id(), shown, uv, egui::Color32::WHITE);
 }
 
 /// Width and height fields; `ratio` keeps w / h.
@@ -1424,6 +1509,26 @@ mod tests {
         for c in [[255, 128, 0, 255], [1, 2, 3, 4]] {
             assert_eq!(parse_hex(&to_hex(c)), Some(c));
         }
+    }
+
+    #[test]
+    fn rotating_from_the_dialog_is_one_undo_step() {
+        let mut app = app();
+        app.open_doc(Picture::new(30, 10, WHITE), None);
+        app.run(&app.ctx.clone(), Command::Rotate);
+        let Some(Dialog::Rotate { thumb, .. }) = &app.dialog else {
+            panic!("the dialog")
+        };
+        assert_eq!(
+            (thumb.w, thumb.h),
+            (30, 10),
+            "small pictures preview as they are"
+        );
+        let dialog = app.dialog.take().unwrap();
+        app.answered(dialog, Answer::Ok);
+        assert_eq!((app.doc.pic.w, app.doc.pic.h), (10, 30), "90° by default");
+        app.doc.undo();
+        assert_eq!((app.doc.pic.w, app.doc.pic.h), (30, 10));
     }
 
     #[test]

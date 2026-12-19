@@ -4,6 +4,8 @@ User-visible changes to mi-filer. Versions are tagged `mi-filer-v<version>`.
 
 ## Unreleased
 
+## 0.1.0 (2026-12-19)
+
 ### Added
 
 - The first version: find files on your disks by name as you type, with folder, size, date

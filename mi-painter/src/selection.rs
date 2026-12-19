@@ -55,6 +55,28 @@ impl Selection {
         })
     }
 
+    /// The pixels of `pic` that are at least half opaque (a selection resized or turned as
+    /// an `as_alpha` picture), in its coordinates; None when there are none.
+    pub fn from_alpha(pic: &Picture) -> Option<Self> {
+        Self::from_fn(pic.area(), |x, y| pic.get(x, y)[3] >= 128)
+    }
+
+    /// The size of `bounds`: opaque where selected, transparent elsewhere.
+    pub fn as_alpha(&self) -> Picture {
+        let b = self.bounds;
+        let mut out = Picture::new(b.w(), b.h(), [255; 4]);
+        if self.mask.is_some() {
+            for y in 0..b.h() {
+                for x in 0..b.w() {
+                    if !self.contains(b.x0 + x, b.y0 + y) {
+                        out.set(x, y, CLEAR);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// A rectangle: painting needn't check each pixel.
     pub fn is_rect(&self) -> bool {
         self.mask.is_none()

@@ -813,7 +813,15 @@ impl App {
                 }
                 ui.separator();
                 let mods = ui.input(|i| i.modifiers);
-                if mods.shift {
+                let on_handle = self.canvas.hover.is_some_and(|p| self.on_handle(p));
+                if let Some(text) = self.doc.adjusting() {
+                    ui.label(text);
+                } else if on_handle {
+                    ui.weak(
+                        "Handle: drag to move, Shift+drag to resize, Alt+drag sideways to rotate \
+                         (Ctrl: a copy)",
+                    );
+                } else if mods.shift {
                     ui.label("Adding to the selection (Shift)");
                 } else if mods.alt {
                     ui.label("Taking away from the selection (Alt)");
@@ -926,6 +934,13 @@ impl App {
         });
     }
 
+    /// Whether picture point `p` is on the selection's handle (a little bigger on screen than
+    /// drawn, to be easy to hit).
+    fn on_handle(&self, p: egui::Pos2) -> bool {
+        let reach = (canvas::HANDLE + 2.0) / self.canvas.zoom;
+        self.doc.handle().is_some_and(|h| h.distance(p) <= reach)
+    }
+
     /// Pointer input from the canvas to the document.
     fn canvas_input(&mut self, inputs: Vec<Input>) {
         for input in inputs {
@@ -934,7 +949,11 @@ impl App {
                     self.button = button;
                     let i = usize::from(button == PointerButton::Secondary);
                     let colors = [self.colors[i], self.colors[1 - i]];
-                    if let Some(c) = self.doc.press(self.tool, self.opts, p, colors, modifiers) {
+                    if self.tool == Tool::Select && self.on_handle(p) {
+                        self.doc.press_handle(p, modifiers, self.canvas.zoom);
+                    } else if let Some(c) =
+                        self.doc.press(self.tool, self.opts, p, colors, modifiers)
+                    {
                         self.colors[i] = c;
                     }
                 }
@@ -1421,15 +1440,20 @@ impl eframe::App for App {
         }
 
         let changed = self.doc.take_changed();
-        let combining = ui.input(|i| i.modifiers.shift || i.modifiers.alt);
+        let mods = ui.input(|i| i.modifiers);
+        let on_handle = self.canvas.hover.is_some_and(|p| self.on_handle(p));
         let overlay = Overlay {
             selection: self.doc.outline(),
             dragged: self.doc.dragged(),
+            handle: self.doc.handle().filter(|_| self.tool == Tool::Select),
             brush: matches!(self.tool, Tool::Brush | Tool::Eraser).then_some(self.opts.size),
             grid: self.grid,
             cursor: match self.tool {
+                Tool::Select if on_handle && mods.shift => egui::CursorIcon::ResizeNwSe,
+                Tool::Select if on_handle && mods.alt => egui::CursorIcon::ResizeHorizontal,
+                Tool::Select if on_handle => egui::CursorIcon::Move,
                 Tool::Select
-                    if !combining
+                    if !(mods.shift || mods.alt)
                         && self.canvas.hover.is_some_and(|p| self.doc.in_selection(p)) =>
                 {
                     egui::CursorIcon::Move

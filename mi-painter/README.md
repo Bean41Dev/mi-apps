@@ -15,8 +15,9 @@ a maze of menus.
   smooth or hard edges. Shift draws squares, circles and lines at 15° steps.
 - **Selections**: drag to select, then drag the selection to move it (with Ctrl to move a
   copy), cut, copy, paste, erase or crop to it, or invert it (Ctrl+I) to select everything
-  else. Shift+drag adds to the selection, Alt+drag takes away from it. Painting stays
-  inside the selection.
+  else. Shift+drag adds to the selection, Alt+drag takes away from it. The handle in the
+  middle moves it, or with Shift resizes and with Alt rotates it. Painting stays inside the
+  selection.
 - **Clipboard**: paste screenshots and images copied from other apps; they float where you
   can see them, ready to drag into place, or become a new picture (Ctrl+Alt+V). Copy puts
   the selection (or the whole picture) on the clipboard.

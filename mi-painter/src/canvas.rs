@@ -38,12 +38,17 @@ pub struct Overlay<'a> {
     pub selection: Option<(isize, isize, &'a [[Pos2; 2]])>,
     /// A rectangle being dragged to add to the selection or take away from it.
     pub dragged: Option<Area>,
+    /// The selection's handle, in picture coordinates (`HANDLE` points across on screen).
+    pub handle: Option<Pos2>,
     /// The brush's diameter in picture pixels, shown as a circle at the pointer.
     pub brush: Option<f32>,
     pub grid: bool,
     /// Over the picture (another one over the selection with the select tool).
     pub cursor: CursorIcon,
 }
+
+/// The selection handle's radius on screen, in points.
+pub const HANDLE: f32 = 6.0;
 
 /// The pointer over the picture: a 1-point circle with a cross inside reaching it, centred on
 /// a screen pixel so the lines stay sharp. A faint light halo keeps it visible on dark parts.
@@ -293,6 +298,12 @@ impl Canvas {
                     let dashes = egui::Shape::dashed_line(&[a, b], (1.0, Color32::BLACK), 4.0, 4.0);
                     painter.extend(dashes);
                 }
+            }
+
+            if let Some(h) = overlay.handle {
+                let c = to_screen(h.x, h.y);
+                painter.circle(c, HANDLE, Color32::WHITE, Stroke::new(1.0, Color32::BLACK));
+                painter.circle_filled(c, 1.5, Color32::BLACK);
             }
 
             // The pointer.

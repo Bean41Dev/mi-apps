@@ -35,6 +35,14 @@ complicated.
     Dragging inside the selection lifts its pixels (leaving transparency) and moves them;
     with Ctrl it lifts a copy. They float until put down (another tool, deselect, undo,
     save), so all the dragging is one undo step.
+    The handle in the middle of the selection (the same size at any zoom): dragging it
+    moves, Shift+drag resizes around the middle (the edges follow the pointer: across for
+    the width, down for the height), Alt+drag rotates clockwise by moving sideways, half a
+    degree per screen point. Ctrl does it to a copy. The pointer shows which, and the
+    toolbar shows the size or angle while dragging. Every resize and turn is made again
+    from the pixels as lifted, so adjusting more never blurs them more; the shape (also a
+    masked one) goes through the same transform, kept where at least half covered. On the
+    handle, Shift and Alt mean resize and rotate, not add and take away.
     Invert selection (the button in the Select tool's options, enabled while there is a
     selection; Edit menu, Ctrl+I) selects every other pixel, so a selection can be any
     shape: a `Selection` is its bounds plus a mask (none for a plain rectangle), and its
@@ -153,8 +161,10 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 
 ## Known limitations
 
-- One layer; no rotating or flipping a selection, no text, no adjustments or effects yet
-  (see TODO.md).
+- One layer; no flipping a selection, no text, no adjustments or effects yet (see TODO.md).
+- A resized or turned selection is resampled at each pointer move on the UI thread: smooth
+  up to about a megapixel, slower beyond. Resizing changes width and height on their own
+  (no keeping proportions).
 - On X11 every new window opens where the last one closed, so windows opened together lie
   exactly on top of each other.
 - Rotating a big picture by an angle that isn't a quarter turn takes a moment, on the UI

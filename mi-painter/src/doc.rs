@@ -46,17 +46,73 @@ impl Default for Options {
 }
 
 /// Pixels lifted off the picture (a moved selection, or pasted) and laid on it with their top
-/// left at (x, y), until they're put down: one undo step for all the moving.
+/// left at (x, y), until they're put down: one undo step for all the moving, resizing and
+/// turning.
 struct Float {
-    /// The selected pixels (the others transparent), the size of `sel.bounds`.
-    pixels: Picture,
+    /// The selected pixels as lifted (the others transparent), the size of `sel.bounds`.
+    lifted: Picture,
     /// Where they were lifted from (or the pasted rectangle).
     sel: Selection,
+    /// `lifted` resized to `size` and turned `angle`° clockwise: what's laid on the picture.
+    /// Always made from `lifted`, so resizing and turning again doesn't blur it more.
+    pixels: Picture,
+    /// Which of `pixels` are selected, in their coordinates.
+    shape: Selection,
+    size: (usize, usize),
+    angle: u32,
     x: isize,
     y: isize,
     /// The lifted pixels are left transparent (not when copied with Ctrl, nor for a paste).
     clear: bool,
     edit: Edit,
+}
+
+impl Float {
+    fn new(lifted: Picture, sel: Selection, x: isize, y: isize, clear: bool) -> Self {
+        let b = sel.bounds;
+        let shape = sel
+            .moved(-(b.x0 as isize), -(b.y0 as isize), lifted.area())
+            .unwrap_or_else(|| Selection::rect(lifted.area()).unwrap());
+        Self {
+            pixels: lifted.clone(),
+            size: (lifted.w, lifted.h),
+            lifted,
+            sel,
+            shape,
+            angle: 0,
+            x,
+            y,
+            clear,
+            edit: Edit::default(),
+        }
+    }
+
+    /// `pixels` and `shape` again for `size` and `angle`.
+    // shortcut: resampled on the UI thread at every pointer move, smooth up to about a
+    // megapixel selection; work on a smaller copy while dragging if bigger ones lag.
+    fn transform(&mut self, size: (usize, usize), angle: u32) {
+        if (size, angle) == (self.size, self.angle) {
+            return;
+        }
+        (self.size, self.angle) = (size, angle);
+        let fit = |pic: &Picture| match (pic.w, pic.h) == size {
+            true => pic.rotated(angle),
+            false => pic.resized(size.0, size.1).rotated(angle),
+        };
+        self.pixels = fit(&self.lifted);
+        let all = self.pixels.area();
+        self.shape = match self.sel.is_rect() && angle.is_multiple_of(90) {
+            true => Selection::rect(all),
+            false => Selection::from_alpha(&fit(&self.sel.as_alpha())),
+        }
+        // A sliver resized to nearly nothing: all of it.
+        .unwrap_or_else(|| Selection::rect(all).unwrap());
+    }
+
+    fn center(&self) -> Pos2 {
+        let (w, h) = (self.pixels.w as f32, self.pixels.h as f32);
+        Pos2::new(self.x as f32 + w / 2.0, self.y as f32 + h / 2.0)
+    }
 }
 
 /// What a press started.
@@ -80,6 +136,21 @@ enum Gesture {
     },
     /// Dragging the floating pixels; where the pointer and they were at the press.
     Moving(Pos2, (isize, isize)),
+    /// Shift+drag on the handle: the size at the press grows by twice the drag, around
+    /// `center`, so the edges follow the pointer.
+    Resizing {
+        from: Pos2,
+        size: (usize, usize),
+        center: Pos2,
+    },
+    /// Alt+drag on the handle: the angle at the press plus `per_px` degrees for each picture
+    /// pixel to the right.
+    Rotating {
+        from: Pos2,
+        angle: u32,
+        center: Pos2,
+        per_px: f32,
+    },
 }
 
 pub struct Doc {
@@ -127,7 +198,10 @@ impl Doc {
     /// past the edges): (x, y, w, h).
     pub fn selection(&self) -> Option<(isize, isize, usize, usize)> {
         match (&self.float, &self.selection) {
-            (Some(f), _) => Some((f.x, f.y, f.pixels.w, f.pixels.h)),
+            (Some(f), _) => {
+                let b = f.shape.bounds;
+                Some((f.x + b.x0 as isize, f.y + b.y0 as isize, b.w(), b.h()))
+            }
             (None, Some(s)) => {
                 let b = s.bounds;
                 Some((b.x0 as isize, b.y0 as isize, b.w(), b.h()))
@@ -139,7 +213,10 @@ impl Doc {
     /// The selection's outline to draw: its top left and its edges from there.
     pub fn outline(&self) -> Option<(isize, isize, &[[Pos2; 2]])> {
         match (&self.float, &self.selection) {
-            (Some(f), _) => Some((f.x, f.y, &f.sel.outline)),
+            (Some(f), _) => {
+                let b = f.shape.bounds;
+                Some((f.x + b.x0 as isize, f.y + b.y0 as isize, &f.shape.outline))
+            }
             (None, Some(s)) => Some((s.bounds.x0 as isize, s.bounds.y0 as isize, &s.outline)),
             (None, None) => None,
         }
@@ -149,11 +226,7 @@ impl Doc {
     pub fn in_selection(&self, p: Pos2) -> bool {
         let (x, y) = (p.x.floor() as isize, p.y.floor() as isize);
         let (sel, dx, dy) = match (&self.float, &self.selection) {
-            (Some(f), _) => (
-                &f.sel,
-                f.x - f.sel.bounds.x0 as isize,
-                f.y - f.sel.bounds.y0 as isize,
-            ),
+            (Some(f), _) => (&f.shape, f.x, f.y),
             (None, Some(s)) => (s, 0, 0),
             (None, None) => return false,
         };
@@ -167,9 +240,79 @@ impl Doc {
             if !f.edit.is_empty() {
                 self.history.push(Patch::from(f.edit));
             }
-            let b = f.sel.bounds;
-            let (dx, dy) = (f.x - b.x0 as isize, f.y - b.y0 as isize);
-            self.selection = f.sel.moved(dx, dy, self.pic.area());
+            self.selection = f.shape.moved(f.x, f.y, self.pic.area());
+        }
+    }
+
+    /// The handle in the middle of the selection, in picture coordinates.
+    pub fn handle(&self) -> Option<Pos2> {
+        match (&self.float, &self.selection) {
+            (Some(f), _) => Some(f.center()),
+            (None, Some(s)) => {
+                let b = s.bounds;
+                Some(Pos2::new(
+                    (b.x0 + b.x1) as f32 / 2.0,
+                    (b.y0 + b.y1) as f32 / 2.0,
+                ))
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// Lifts the selected pixels to float, if they don't yet; `clear` leaves transparency.
+    fn lift(&mut self, clear: bool) {
+        if self.float.is_some() {
+            return;
+        }
+        let Some(sel) = self.selection.take() else {
+            return;
+        };
+        let (x, y) = (sel.bounds.x0 as isize, sel.bounds.y0 as isize);
+        self.float = Some(Float::new(sel.cut_out(&self.pic), sel, x, y, clear));
+        self.place(x, y);
+    }
+
+    /// A press on the handle at `p`: no modifier moves the selection, Shift resizes it, Alt
+    /// turns it (by `zoom` / 2 degrees per picture pixel, so half a degree per screen point),
+    /// and Ctrl does it to a copy.
+    pub fn press_handle(&mut self, p: Pos2, mods: Modifiers, zoom: f32) {
+        self.lift(!mods.command);
+        let Some(f) = &self.float else { return };
+        let center = f.center();
+        self.gesture = if mods.shift {
+            Gesture::Resizing {
+                from: p,
+                size: f.size,
+                center,
+            }
+        } else if mods.alt {
+            Gesture::Rotating {
+                from: p,
+                angle: f.angle,
+                center,
+                per_px: zoom / 2.0,
+            }
+        } else {
+            Gesture::Moving(p, (f.x, f.y))
+        };
+    }
+
+    /// The floating pixels at `size` and `angle`, their middle at `center`.
+    fn adjust(&mut self, size: (usize, usize), angle: u32, center: Pos2) {
+        let Some(f) = &mut self.float else { return };
+        f.transform(size, angle);
+        let (w, h) = (f.pixels.w as f32, f.pixels.h as f32);
+        let (x, y) = ((center.x - w / 2.0).round(), (center.y - h / 2.0).round());
+        self.place(x as isize, y as isize);
+    }
+
+    /// What a drag on the handle is doing, for the toolbar: the size or the angle.
+    pub fn adjusting(&self) -> Option<String> {
+        let f = self.float.as_ref()?;
+        match self.gesture {
+            Gesture::Resizing { .. } => Some(format!("Size: {} × {}", f.size.0, f.size.1)),
+            Gesture::Rotating { .. } => Some(format!("Angle: {}°", f.angle)),
+            _ => None,
         }
     }
 
@@ -234,19 +377,7 @@ impl Doc {
     ) -> Option<Rgba> {
         let combine = (mods.shift || mods.alt).then_some(mods.shift);
         if tool == Tool::Select && combine.is_none() && self.in_selection(p) {
-            if self.float.is_none() {
-                let sel = self.selection.take()?;
-                let (x, y) = (sel.bounds.x0 as isize, sel.bounds.y0 as isize);
-                self.float = Some(Float {
-                    pixels: sel.cut_out(&self.pic),
-                    sel,
-                    x,
-                    y,
-                    clear: !mods.command,
-                    edit: Edit::default(),
-                });
-                self.place(x, y);
-            }
+            self.lift(!mods.command);
             let f = self.float.as_ref()?;
             self.gesture = Gesture::Moving(p, (f.x, f.y));
             return None;
@@ -356,6 +487,24 @@ impl Doc {
             Gesture::Moving(from, (x, y)) => {
                 let d = p - *from;
                 self.place(*x + d.x.round() as isize, *y + d.y.round() as isize);
+            }
+            Gesture::Resizing { from, size, center } => {
+                let d = p - *from;
+                let grown = |v: usize, by: f32| (v as f32 + 2.0 * by).round().max(1.0) as usize;
+                let size = (grown(size.0, d.x), grown(size.1, d.y));
+                let angle = self.float.as_ref().map_or(0, |f| f.angle);
+                self.adjust(size, angle, *center);
+            }
+            Gesture::Rotating {
+                from,
+                angle,
+                center,
+                per_px,
+            } => {
+                let turned = *angle as f32 + (p.x - from.x) * *per_px;
+                let angle = turned.round().rem_euclid(360.0) as u32;
+                let size = self.float.as_ref().map_or((1, 1), |f| f.size);
+                self.adjust(size, angle, *center);
             }
         }
         self.gesture = gesture;
@@ -525,14 +674,7 @@ impl Doc {
         let Some(sel) = Selection::rect(rect) else {
             return;
         };
-        self.float = Some(Float {
-            pixels,
-            sel,
-            x,
-            y,
-            clear: false,
-            edit: Edit::default(),
-        });
+        self.float = Some(Float::new(pixels, sel, x, y, false));
         self.place(x, y);
     }
 
@@ -608,6 +750,57 @@ mod tests {
         d.release(pos2(5.5, 4.5));
         assert_eq!(d.pic.get(15, 8), WHITE, "the bigger rectangle is gone");
         assert_eq!((d.pic.get(5, 4), d.pic.get(1, 1)), (RED, RED));
+    }
+
+    #[test]
+    fn the_handle_resizes_and_turns_around_the_middle_from_the_lifted_pixels() {
+        const BLUE: Rgba = [0, 0, 255, 255];
+        let mut d = Doc::new(Picture::new(40, 40, WHITE), None);
+        d.pic.fill(Area::new(10, 16, 30, 24), RED);
+        d.pic.fill(Area::new(10, 16, 20, 24), BLUE);
+        let before = d.pic.clone();
+        let opts = Options::default();
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(10.2, 16.2),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
+        d.drag(pos2(29.8, 23.8), false);
+        d.release(pos2(29.8, 23.8));
+        assert_eq!(d.handle(), Some(pos2(20.0, 20.0)));
+
+        // Shift: 20 × 8 → 10 × 12, around the middle, the old place left transparent.
+        d.press_handle(pos2(20.0, 20.0), Modifiers::SHIFT, 1.0);
+        d.drag(pos2(15.0, 22.0), false);
+        assert_eq!(d.adjusting().as_deref(), Some("Size: 10 × 12"));
+        d.release(pos2(15.0, 22.0));
+        assert_eq!(d.selection(), Some((15, 14, 10, 12)));
+        assert_eq!((d.pic.get(11, 17), d.pic.get(16, 20)), (CLEAR, BLUE));
+
+        // Alt: half a degree per point sideways; 180 points at 100 % is a quarter turn.
+        let resized = d.copy();
+        d.press_handle(pos2(20.0, 20.0), Modifiers::ALT, 1.0);
+        d.drag(pos2(200.0, 20.0), false);
+        assert_eq!(d.selection(), Some((14, 15, 12, 10)));
+        assert_eq!(d.handle(), Some(pos2(20.0, 20.0)));
+        d.drag(pos2(110.0, 20.0), false);
+        assert_eq!(d.adjusting().as_deref(), Some("Angle: 45°"));
+        assert!(d.in_selection(pos2(20.5, 20.5)));
+        let (x, y, _, _) = d.selection().unwrap();
+        assert!(
+            !d.in_selection(pos2(x as f32 + 0.5, y as f32 + 0.5)),
+            "a corner isn't"
+        );
+        // Back to 0°: the same pixels as before turning, not blurred by it.
+        d.drag(pos2(20.0, 20.0), false);
+        d.release(pos2(20.0, 20.0));
+        assert_eq!(d.copy(), resized);
+
+        d.commit();
+        d.undo();
+        assert_eq!(d.pic, before, "all of it one step");
     }
 
     #[test]

@@ -18,7 +18,8 @@
 - [ ] Gradients.
 - [x] Rotate the picture (45° steps or any whole degree, with a preview), and flip it.
 - [x] Paste as a new picture; Open Recent; the window remembers its size.
-- [ ] Rotating and flipping a selection.
+- [x] Resizing and rotating a selection (the handle in its middle).
+- [ ] Flipping a selection; keeping proportions while resizing.
 - [ ] Text.
 - [ ] Several pictures in tabs.
 - [ ] A history panel.

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::Pos2;
+use eframe::egui::{Modifiers, Pos2};
 
 use crate::draw::{self, ShapeFill, ShapeStyle, Stroke};
 use crate::history::{Edit, History, Patch};
@@ -72,7 +72,12 @@ enum Gesture {
         style: ShapeStyle,
         edit: Edit,
     },
-    Selecting(Pos2),
+    /// From `from`; with `add` Some, the dragged rectangle is added (true) or taken away
+    /// (false) on release, rather than becoming the selection.
+    Selecting {
+        from: Pos2,
+        add: Option<bool>,
+    },
     /// Dragging the floating pixels; where the pointer and they were at the press.
     Moving(Pos2, (isize, isize)),
 }
@@ -82,6 +87,8 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     pub history: History,
     selection: Option<Selection>,
+    /// See `dragged`.
+    dragged: Option<Area>,
     float: Option<Float>,
     gesture: Gesture,
     /// Within this while painting (the selection when there is one).
@@ -98,6 +105,7 @@ impl Doc {
             path,
             history: History::new_saved(),
             selection: None,
+            dragged: None,
             float: None,
             gesture: Gesture::None,
             clip: Area::default(),
@@ -214,16 +222,18 @@ impl Doc {
     }
 
     /// A press on the picture at `p` with the colour of the button (`colors[0]`) and the
-    /// other one. The picker returns the colour under the pointer instead.
+    /// other one. The picker returns the colour under the pointer instead. With the Select
+    /// tool, Shift adds to the selection and Alt takes away from it; Ctrl moves a copy.
     pub fn press(
         &mut self,
         tool: Tool,
         opts: Options,
         p: Pos2,
         colors: [Rgba; 2],
-        ctrl: bool,
+        mods: Modifiers,
     ) -> Option<Rgba> {
-        if tool == Tool::Select && self.in_selection(p) {
+        let combine = (mods.shift || mods.alt).then_some(mods.shift);
+        if tool == Tool::Select && combine.is_none() && self.in_selection(p) {
             if self.float.is_none() {
                 let sel = self.selection.take()?;
                 let (x, y) = (sel.bounds.x0 as isize, sel.bounds.y0 as isize);
@@ -232,7 +242,7 @@ impl Doc {
                     sel,
                     x,
                     y,
-                    clear: !ctrl,
+                    clear: !mods.command,
                     edit: Edit::default(),
                 });
                 self.place(x, y);
@@ -256,8 +266,13 @@ impl Doc {
         };
         self.gesture = match tool {
             Tool::Select => {
-                self.selection = None;
-                Gesture::Selecting(p)
+                if combine.is_none() {
+                    self.selection = None;
+                }
+                Gesture::Selecting {
+                    from: p,
+                    add: combine,
+                }
             }
             Tool::Picker => {
                 return (inside(p) && pic_area.contains(x, y)).then(|| self.pic.get(x, y));
@@ -331,11 +346,12 @@ impl Doc {
                 *last = cell;
             }
             Gesture::Shape { .. } => self.draw_shape(&mut gesture, p, shift),
-            Gesture::Selecting(from) => {
-                let (lo, hi) = draw::cells(*from, p);
-                let at = |v: f32| v.max(0.0) as usize;
-                let a = Area::new(at(lo.x), at(lo.y), at(hi.x), at(hi.y));
-                self.selection = Selection::rect(a.intersect(self.pic.area()));
+            Gesture::Selecting { from, add } => {
+                let a = self.cells(*from, p);
+                match add {
+                    None => self.selection = Selection::rect(a),
+                    Some(_) => self.dragged = Some(a).filter(|a| !a.is_empty()),
+                }
             }
             Gesture::Moving(from, (x, y)) => {
                 let d = p - *from;
@@ -390,12 +406,38 @@ impl Doc {
             | Gesture::Shape { edit, .. } => {
                 self.finish(edit, Area::default());
             }
-            // A click without dragging takes the selection away.
-            Gesture::Selecting(from) if draw::cells(from, p) == draw::cells(from, from) => {
-                self.selection = None;
+            // A click without dragging takes the selection away (with Shift or Alt it stays).
+            Gesture::Selecting { from, add } => {
+                let clicked = draw::cells(from, p) == draw::cells(from, from);
+                let rect = self.cells(from, p);
+                match (add, clicked) {
+                    (None, true) => self.selection = None,
+                    (None, false) => {}
+                    (Some(add), _) if !clicked => {
+                        self.selection = match &self.selection {
+                            Some(s) => s.combined(rect, add),
+                            None if add => Selection::rect(rect),
+                            None => None,
+                        };
+                    }
+                    (Some(_), _) => {}
+                }
+                self.dragged = None;
             }
             _ => {}
         }
+    }
+
+    /// The pixels from the one under `a` to the one under `b`, on the picture.
+    fn cells(&self, a: Pos2, b: Pos2) -> Area {
+        let (lo, hi) = draw::cells(a, b);
+        let at = |v: f32| v.max(0.0) as usize;
+        Area::new(at(lo.x), at(lo.y), at(hi.x), at(hi.y)).intersect(self.pic.area())
+    }
+
+    /// The rectangle being dragged with Shift or Alt, to add or take away on release.
+    pub fn dragged(&self) -> Option<Area> {
+        self.dragged
     }
 
     fn finish(&mut self, edit: Edit, changed: Area) {
@@ -529,7 +571,13 @@ mod tests {
     fn a_stroke_is_one_undo_step() {
         let mut d = doc();
         let opts = Options::default();
-        d.press(Tool::Brush, opts, pos2(2.0, 5.0), [RED, WHITE], false);
+        d.press(
+            Tool::Brush,
+            opts,
+            pos2(2.0, 5.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(10.0, 5.0), false);
         d.drag(pos2(18.0, 5.0), false);
         d.release(pos2(18.0, 5.0));
@@ -548,7 +596,13 @@ mod tests {
             smooth: false,
             ..Options::default()
         };
-        d.press(Tool::Rectangle, opts, pos2(1.5, 1.5), [RED, WHITE], false);
+        d.press(
+            Tool::Rectangle,
+            opts,
+            pos2(1.5, 1.5),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(15.5, 8.5), false);
         d.drag(pos2(5.5, 4.5), false);
         d.release(pos2(5.5, 4.5));
@@ -561,15 +615,33 @@ mod tests {
         let mut d = doc();
         d.pic.fill(Area::new(2, 2, 4, 4), RED);
         let opts = Options::default();
-        d.press(Tool::Select, opts, pos2(2.2, 2.2), [RED, WHITE], false);
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(2.2, 2.2),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(3.8, 3.8), false);
         d.release(pos2(3.8, 3.8));
         assert_eq!(d.selection(), Some((2, 2, 2, 2)));
         // Two drags: still one step.
-        d.press(Tool::Select, opts, pos2(3.0, 3.0), [RED, WHITE], false);
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(3.0, 3.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(8.0, 3.0), false);
         d.release(pos2(8.0, 3.0));
-        d.press(Tool::Select, opts, pos2(8.0, 3.0), [RED, WHITE], false);
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(8.0, 3.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(13.0, 3.0), false);
         d.release(pos2(13.0, 3.0));
         assert_eq!(d.selection(), Some((12, 2, 2, 2)));
@@ -584,13 +656,31 @@ mod tests {
     fn painting_stays_in_the_selection_and_a_click_deselects() {
         let mut d = doc();
         let opts = Options::default();
-        d.press(Tool::Select, opts, pos2(0.0, 0.0), [RED, WHITE], false);
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(0.0, 0.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(4.5, 9.5), false);
         d.release(pos2(4.5, 9.5));
-        d.press(Tool::Fill, opts, pos2(1.0, 1.0), [RED, WHITE], false);
+        d.press(
+            Tool::Fill,
+            opts,
+            pos2(1.0, 1.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.release(pos2(1.0, 1.0));
         assert_eq!((d.pic.get(4, 9), d.pic.get(5, 0)), (RED, WHITE));
-        d.press(Tool::Select, opts, pos2(10.0, 5.0), [RED, WHITE], false);
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(10.0, 5.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.release(pos2(10.2, 5.2));
         assert_eq!(d.selection(), None);
     }
@@ -599,7 +689,13 @@ mod tests {
     fn inverted() -> Doc {
         let mut d = doc();
         let opts = Options::default();
-        d.press(Tool::Select, opts, pos2(5.0, 3.0), [RED, WHITE], false);
+        d.press(
+            Tool::Select,
+            opts,
+            pos2(5.0, 3.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(9.5, 6.5), false);
         d.release(pos2(9.5, 6.5));
         d.invert_selection();
@@ -612,7 +708,13 @@ mod tests {
         assert_eq!(d.selection(), Some((0, 0, 20, 10)));
         assert!(d.in_selection(pos2(1.0, 1.0)) && !d.in_selection(pos2(7.0, 5.0)));
         let opts = Options::default();
-        d.press(Tool::Brush, opts, pos2(1.0, 5.0), [RED, WHITE], false);
+        d.press(
+            Tool::Brush,
+            opts,
+            pos2(1.0, 5.0),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.drag(pos2(19.0, 5.0), false);
         d.release(pos2(19.0, 5.0));
         assert_eq!(
@@ -620,7 +722,13 @@ mod tests {
             (RED, WHITE, RED)
         );
         d.undo();
-        d.press(Tool::Fill, opts, pos2(0.5, 0.5), [RED, WHITE], false);
+        d.press(
+            Tool::Fill,
+            opts,
+            pos2(0.5, 0.5),
+            [RED, WHITE],
+            Modifiers::NONE,
+        );
         d.release(pos2(0.5, 0.5));
         assert_eq!((d.pic.get(19, 9), d.pic.get(7, 5)), (RED, WHITE));
     }
@@ -642,13 +750,45 @@ mod tests {
             Options::default(),
             pos2(1.0, 1.0),
             [RED, WHITE],
-            true,
+            Modifiers::COMMAND,
         );
         d.drag(pos2(2.0, 1.0), false);
         d.release(pos2(2.0, 1.0));
         d.commit();
         assert_eq!(d.selection(), Some((1, 0, 19, 10)));
         assert!(!d.in_selection(pos2(7.0, 5.0)) && d.in_selection(pos2(5.0, 5.0)));
+    }
+
+    #[test]
+    fn shift_adds_and_alt_takes_away_even_from_inside() {
+        let mut d = doc();
+        let select = |d: &mut Doc, a: Pos2, b: Pos2, mods| {
+            d.press(Tool::Select, Options::default(), a, [RED, WHITE], mods);
+            d.drag(b, false);
+            assert!(d.dragged().is_some() || mods == Modifiers::NONE);
+            d.release(b);
+        };
+        select(&mut d, pos2(0.0, 0.0), pos2(3.5, 3.5), Modifiers::NONE);
+        select(&mut d, pos2(6.0, 0.0), pos2(7.5, 7.5), Modifiers::SHIFT);
+        assert_eq!(d.selection(), Some((0, 0, 8, 8)));
+        assert!(d.in_selection(pos2(1.0, 1.0)) && d.in_selection(pos2(7.0, 7.0)));
+        assert!(!d.in_selection(pos2(5.0, 1.0)));
+        // Starting inside the selection: takes away rather than moving it.
+        select(&mut d, pos2(1.0, 1.0), pos2(2.5, 2.5), Modifiers::ALT);
+        assert!(!d.in_selection(pos2(2.0, 2.0)) && d.in_selection(pos2(0.0, 0.0)));
+        assert_eq!(d.pic, Picture::new(20, 10, WHITE), "nothing moved");
+        assert_eq!(d.dragged(), None);
+        // A Shift-click without dragging changes nothing.
+        let before = d.selection();
+        d.press(
+            Tool::Select,
+            Options::default(),
+            pos2(15.0, 5.0),
+            [RED, WHITE],
+            Modifiers::SHIFT,
+        );
+        d.release(pos2(15.0, 5.0));
+        assert_eq!(d.selection(), before);
     }
 
     #[test]
@@ -660,7 +800,7 @@ mod tests {
             Options::default(),
             pos2(-5.0, -5.0),
             [RED, WHITE],
-            false,
+            Modifiers::NONE,
         );
         d.drag(pos2(4.5, 2.5), false);
         d.release(pos2(4.5, 2.5));

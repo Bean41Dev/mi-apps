@@ -22,6 +22,10 @@ complicated.
     90 at first) and says that transparent parts become white. Saving uses `write_atomic`.
 - **Tools** (left strip; keys S P B E L R O F K):
   - Select: drag a rectangle; a click without dragging deselects (so do Esc and Ctrl+D).
+    Shift+drag adds the rectangle to the selection, Alt+drag takes it away, also when
+    starting inside the selection; the rectangle shows dashed while dragging and is
+    combined on release (a click with Shift or Alt changes nothing). The toolbar says which
+    while the key is held. A combined selection's bounds shrink to the selected pixels.
     Dragging inside the selection lifts its pixels (leaving transparency) and moves them;
     with Ctrl it lifts a copy. They float until put down (another tool, deselect, undo,
     save), so all the dragging is one undo step.
@@ -138,8 +142,10 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 ## Known limitations
 
 - One layer; no rotate or flip, no text, no adjustments or effects yet (see TODO.md).
-- Selections are drawn as rectangles; other shapes only come from inverting (no magic wand
-  or lasso yet).
+- Selections are drawn as rectangles; other shapes come from adding, taking away and
+  inverting (no magic wand or lasso yet).
+- Some desktops use Alt+drag to move windows; there, taking away from a selection needs
+  that setting changed.
 - Pasted images that come with text on the clipboard (some browsers' "Copy image") paste
   as text, which mi-painter ignores.
 - JPEG has no transparency (saved on white); BMP is saved with an alpha channel, which some

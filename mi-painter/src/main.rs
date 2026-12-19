@@ -716,7 +716,17 @@ impl App {
                     self.doc.invert_selection();
                 }
                 ui.separator();
-                ui.weak("Drag to select; drag inside the selection to move it (with Ctrl: a copy)");
+                let mods = ui.input(|i| i.modifiers);
+                if mods.shift {
+                    ui.label("Adding to the selection (Shift)");
+                } else if mods.alt {
+                    ui.label("Taking away from the selection (Alt)");
+                } else {
+                    ui.weak(
+                        "Drag to select; Shift+drag adds, Alt+drag takes away; drag inside \
+                         the selection to move it (Ctrl: a copy)",
+                    );
+                }
             }
             Tool::Brush | Tool::Eraser | Tool::Line => {}
         }
@@ -828,10 +838,7 @@ impl App {
                     self.button = button;
                     let i = usize::from(button == PointerButton::Secondary);
                     let colors = [self.colors[i], self.colors[1 - i]];
-                    if let Some(c) =
-                        self.doc
-                            .press(self.tool, self.opts, p, colors, modifiers.command)
-                    {
+                    if let Some(c) = self.doc.press(self.tool, self.opts, p, colors, modifiers) {
                         self.colors[i] = c;
                     }
                 }
@@ -1246,12 +1253,17 @@ impl eframe::App for App {
         }
 
         let changed = self.doc.take_changed();
+        let combining = ui.input(|i| i.modifiers.shift || i.modifiers.alt);
         let overlay = Overlay {
             selection: self.doc.outline(),
+            dragged: self.doc.dragged(),
             brush: matches!(self.tool, Tool::Brush | Tool::Eraser).then_some(self.opts.size),
             grid: self.grid,
             cursor: match self.tool {
-                Tool::Select if self.canvas.hover.is_some_and(|p| self.doc.in_selection(p)) => {
+                Tool::Select
+                    if !combining
+                        && self.canvas.hover.is_some_and(|p| self.doc.in_selection(p)) =>
+                {
                     egui::CursorIcon::Move
                 }
                 _ => egui::CursorIcon::Crosshair,

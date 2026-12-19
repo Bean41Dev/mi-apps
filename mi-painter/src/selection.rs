@@ -25,18 +25,26 @@ impl Selection {
         })
     }
 
-    /// The pixels of `bounds` for which `selected` (in picture coordinates) is true; None
-    /// when there are none.
-    fn from_fn(bounds: Area, selected: impl Fn(usize, usize) -> bool) -> Option<Self> {
+    /// The pixels of `within` for which `selected` (in picture coordinates) is true, with
+    /// bounds just around them; None when there are none.
+    fn from_fn(within: Area, selected: impl Fn(usize, usize) -> bool) -> Option<Self> {
+        let mut bounds = Area::default();
+        for y in within.y0..within.y1 {
+            for x in within.x0..within.x1 {
+                if selected(x, y) {
+                    bounds = bounds.union(Area::new(x, y, x + 1, y + 1));
+                }
+            }
+        }
+        if bounds.is_empty() {
+            return None;
+        }
         let mask: Vec<bool> = (bounds.y0..bounds.y1)
             .flat_map(|y| (bounds.x0..bounds.x1).map(move |x| (x, y)))
             .map(|(x, y)| selected(x, y))
             .collect();
         if mask.iter().all(|&m| m) {
             return Self::rect(bounds);
-        }
-        if !mask.contains(&true) {
-            return None;
         }
         let (w, h) = (bounds.w(), bounds.h());
         let outline = outline(w, h, |x, y| mask[y * w + x]);
@@ -64,6 +72,18 @@ impl Selection {
     /// Everything in `all` that this doesn't select; None when that's nothing.
     pub fn inverted(&self, all: Area) -> Option<Self> {
         Self::from_fn(all, |x, y| !self.contains(x, y))
+    }
+
+    /// With `rect` added, or (`add` false) taken away; None when nothing is left.
+    pub fn combined(&self, rect: Area, add: bool) -> Option<Self> {
+        match add {
+            true => Self::from_fn(self.bounds.union(rect), |x, y| {
+                self.contains(x, y) || rect.contains(x, y)
+            }),
+            false => Self::from_fn(self.bounds, |x, y| {
+                self.contains(x, y) && !rect.contains(x, y)
+            }),
+        }
     }
 
     /// Moved by (dx, dy), as much as lands in `all`.
@@ -150,14 +170,26 @@ mod tests {
         assert!(!inv.contains(2, 2) && !inv.contains(4, 3));
         // The picture's edge and the hole's edge.
         assert_eq!(inv.outline.len(), 8);
-        // Twice is the rectangle again (in a rectangle's bounds); all of it inverted: nothing.
-        let back = inv.inverted(all).unwrap();
-        assert_eq!(
-            (back.bounds, back.is_rect()),
-            (Area::new(0, 0, 10, 8), false)
-        );
-        assert!(back.contains(3, 3) && !back.contains(0, 0));
+        // Twice is the rectangle again; all of it inverted: nothing.
+        assert_eq!(inv.inverted(all), Some(rect));
         assert_eq!(Selection::rect(all).unwrap().inverted(all), None);
+    }
+
+    #[test]
+    fn adding_and_subtracting_rectangles() {
+        let a = Selection::rect(Area::new(0, 0, 4, 4)).unwrap();
+        let both = a.combined(Area::new(6, 2, 8, 6), true).unwrap();
+        assert_eq!(both.bounds, Area::new(0, 0, 8, 6));
+        assert!(both.contains(1, 1) && both.contains(7, 5) && !both.contains(5, 1));
+        // Overlapping into a rectangle again: no mask needed.
+        let wide = a.combined(Area::new(4, 0, 6, 4), true).unwrap();
+        assert!(wide.is_rect() && wide.bounds == Area::new(0, 0, 6, 4));
+        let hole = a.combined(Area::new(1, 1, 3, 3), false).unwrap();
+        assert!(hole.contains(0, 0) && !hole.contains(2, 2));
+        // Taking away the left half leaves the right half, with bounds just around it.
+        let right = a.combined(Area::new(0, 0, 2, 4), false).unwrap();
+        assert!(right.is_rect() && right.bounds == Area::new(2, 0, 4, 4));
+        assert_eq!(a.combined(Area::new(0, 0, 9, 9), false), None);
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub enum Input {
 pub struct Overlay<'a> {
     /// The selection's outline: its top left in picture pixels and its edges from there.
     pub selection: Option<(isize, isize, &'a [[Pos2; 2]])>,
+    /// A rectangle being dragged to add to the selection or take away from it.
+    pub dragged: Option<Area>,
     /// The brush's diameter in picture pixels, shown as a circle at the pointer.
     pub brush: Option<f32>,
     pub grid: bool,
@@ -271,10 +273,19 @@ impl Canvas {
             }
 
             // Dashed black on white, along each edge between selected and other pixels.
-            if let Some((x, y, edges)) = overlay.selection {
+            let dragged = overlay.dragged.map(|d| {
+                let (x0, y0, x1, y1) = (d.x0 as f32, d.y0 as f32, d.x1 as f32, d.y1 as f32);
+                let corners = [pos2(x0, y0), pos2(x1, y0), pos2(x1, y1), pos2(x0, y1)];
+                [0, 1, 2, 3].map(|i| [corners[i], corners[(i + 1) % 4]])
+            });
+            let selected = overlay
+                .selection
+                .map(|(x, y, edges)| (x as f32, y as f32, edges));
+            let dragged = dragged.as_ref().map(|e| (0.0, 0.0, &e[..]));
+            for (x, y, edges) in selected.into_iter().chain(dragged) {
                 for [a, b] in edges {
-                    let a = to_screen(x as f32 + a.x, y as f32 + a.y);
-                    let b = to_screen(x as f32 + b.x, y as f32 + b.y);
+                    let a = to_screen(x + a.x, y + a.y);
+                    let b = to_screen(x + b.x, y + b.y);
                     if !Rect::from_two_pos(a, b).expand(1.0).intersects(clip) {
                         continue;
                     }

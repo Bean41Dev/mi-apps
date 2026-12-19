@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.15.1 (2026-12-19)
+
 ### Fixed
 
 - No longer freezes at start (for up to 25 s, or until killed) when the desktop's portal

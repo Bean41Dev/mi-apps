@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "mi-noter"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "csv",
  "eframe",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "mi-tasker"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "eframe",
  "egui_extras",

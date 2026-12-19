@@ -326,7 +326,9 @@ impl App {
                 }
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Search file names (a word with / searches paths)")
+                        .hint_text(
+                            "Search file names (*.txt for wildcards, a word with / searches paths)",
+                        )
                         .desired_width(f32::INFINITY),
                 );
                 if field.changed() {

@@ -196,8 +196,9 @@ impl Index {
     }
 
     /// The entries matching `query`, in name order: each word must be in the name, ignoring
-    /// case; a word with a `/` must be in the full path instead. Empty: everything. Never the
-    /// roots themselves.
+    /// case; a word with a `/` must be in the full path instead. A word with `*` or `?` must
+    /// match the whole name (or path) as a wildcard. Empty: everything. Never the roots
+    /// themselves.
     pub fn search(&self, query: &str) -> Vec<u32> {
         let words: Vec<Needle> = query.split_whitespace().map(Needle::new).collect();
         let (in_path, in_name): (Vec<&Needle>, Vec<&Needle>) =
@@ -425,6 +426,8 @@ fn path_ranks(parent: &[u32], kind: &[u8]) -> Vec<u32> {
 struct Needle {
     bytes: Vec<u8>,
     ascii: bool,
+    /// The word's letters when it has `*` or `?`: a wildcard for the whole name.
+    wild: Option<Vec<char>>,
 }
 
 impl Needle {
@@ -432,14 +435,25 @@ impl Needle {
         let lower = word.to_lowercase();
         Self {
             ascii: lower.is_ascii(),
+            wild: lower.contains(['*', '?']).then(|| lower.chars().collect()),
             bytes: lower.into_bytes(),
         }
     }
 
-    /// Whether it's in `hay`, ignoring case: ASCII words without allocating; others against
-    /// `hay` lowercased.
+    /// Whether it's in `hay` (or matches all of it, for a wildcard), ignoring case: ASCII
+    /// without allocating; others against `hay` lowercased.
     fn found_in(&self, hay: &[u8]) -> bool {
         let n = &self.bytes;
+        if let Some(chars) = &self.wild {
+            if self.ascii && hay.is_ascii() {
+                return wildcard(n, hay, |p, h| p == h.to_ascii_lowercase());
+            }
+            let hay: Vec<char> = String::from_utf8_lossy(hay)
+                .to_lowercase()
+                .chars()
+                .collect();
+            return wildcard(chars, &hay, |p, h| p == h);
+        }
         if self.ascii {
             return hay
                 .windows(n.len())
@@ -448,6 +462,33 @@ impl Needle {
         let lower = String::from_utf8_lossy(hay).to_lowercase();
         lower.as_bytes().windows(n.len()).any(|w| w == &n[..])
     }
+}
+
+/// Whether `pattern` matches all of `hay`: `*` any run, `?` any one letter. Backtracks only
+/// to the last `*`, so it stays linear-ish on long names.
+fn wildcard<T: Copy + PartialEq + From<u8>>(
+    pattern: &[T],
+    hay: &[T],
+    eq: impl Fn(T, T) -> bool,
+) -> bool {
+    let (star, one) = (T::from(b'*'), T::from(b'?'));
+    let (mut p, mut h, mut back) = (0, 0, None);
+    while h < hay.len() {
+        if p < pattern.len() && pattern[p] == star {
+            back = Some((p, h));
+            p += 1;
+        } else if p < pattern.len() && (pattern[p] == one || eq(pattern[p], hay[h])) {
+            p += 1;
+            h += 1;
+        } else if let Some((bp, bh)) = back {
+            back = Some((bp, bh + 1));
+            p = bp + 1;
+            h = bh + 1;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&c| c == star)
 }
 
 #[cfg(test)]
@@ -488,6 +529,32 @@ mod tests {
             "in the path"
         );
         assert_eq!(names(&ix, &ix.search("/r/b/x")), ["x.TXT"]);
+        assert_eq!(
+            names(&ix, &ix.search("*.txt")),
+            ["c.txt", "x.TXT", "y.txt"],
+            "wildcard, ignoring case"
+        );
+        assert!(
+            ix.search("*.tx").is_empty(),
+            "a wildcard matches the whole name"
+        );
+        assert_eq!(
+            names(&ix, &ix.search("?.txt y")),
+            ["y.txt"],
+            "with other words"
+        );
+        assert_eq!(names(&ix, &ix.search("ä*l")), ["Äpfel"], "not only ASCII");
+        assert_eq!(
+            names(&ix, &ix.search("?pfel")),
+            ["Äpfel"],
+            "? is one letter"
+        );
+        assert_eq!(
+            names(&ix, &ix.search("*/a/*")),
+            ["y.txt", "Zed"],
+            "on paths"
+        );
+        assert_eq!(names(&ix, &ix.search("z*d*")), ["Zed"]);
         assert!(ix.search("nothing").is_empty());
         let x = ix.search("x.txt")[0];
         assert_eq!(

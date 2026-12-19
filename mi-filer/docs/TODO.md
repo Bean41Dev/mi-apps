@@ -10,6 +10,7 @@
 ## Later
 
 - [ ] Scan as root (optional, through `pkexec`), for folders the user can't read.
-- [ ] Wildcards (`*.rs`) and whole-word or exact-case matching.
+- [x] Wildcards (`*.rs`, `?`).
+- [ ] Whole-word or exact-case matching.
 - [ ] Folder sizes.
 - [ ] Choosing which disks to scan.

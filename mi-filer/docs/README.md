@@ -26,10 +26,12 @@ search in milliseconds.
   saved index shows at once (about 30 ms to load) while a new scan runs; the new one then
   replaces it and is saved.
 - **Search**: each word must be in the name, ignoring case (ASCII without allocating, other
-  letters by lowercasing the name); a word with `/` must be in the full path. Runs on all
-  cores over the whole index each time: 4–7 ms for a million entries. Results come in name
-  order; sorting by another column takes up to about 100 ms for a million results. Each
-  search runs on a thread of its own; an answer to an older query is dropped.
+  letters by lowercasing the name); a word with `/` must be in the full path. A word with
+  `*` or `?` is a wildcard that must match the whole name (or path), backtracking only to
+  the last `*`. Runs on all cores over the whole index each time: 4–7 ms for a million
+  entries. Results come in name order; sorting by another column takes up to about 100 ms
+  for a million results. Each search runs on a thread of its own; an answer to an older
+  query is dropped.
 - **Results** (`egui_extras` table, only the visible rows drawn): icon and name, folder,
   size (files), date modified (`mi_kit::format::local_time`), owner (from `/etc/passwd`).
   Click a header to sort, again to reverse; ties keep name order.

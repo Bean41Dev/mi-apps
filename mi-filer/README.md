@@ -7,7 +7,8 @@ second or two, then finds files as fast as you type.
 
 - **Instant search**: type part of a name; every word must match, upper or lower case alike.
   A word with a `/` in it matches the path instead (`src/ main` finds `main` files in `src`
-  folders). Results update with each key.
+  folders). `*` and `?` are wildcards for the whole name: `*.txt`, `report-202?.pdf`.
+  Results update with each key.
 - **Results** with name, folder, size, date modified and owner; click a column to sort by it,
   again to reverse. Millions of results scroll smoothly.
 - **Right-click** a result to open it, show it in your file manager, open a terminal in its

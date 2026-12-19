@@ -2,6 +2,7 @@
 //! same text up on both sides, which scroll together. The sides are the tabs' own documents,
 //! so editing here edits them; Save saves the side last clicked or typed in.
 
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Id};
@@ -27,8 +28,9 @@ pub struct CompareTab {
     pub views: [View; 2],
     /// The side last clicked or typed in.
     pub focus: usize,
-    /// The text versions the marks are of.
+    /// The text versions the marks are of, and the diff working out newer ones.
     diffed: Option<[u64; 2]>,
+    job: Latest<[u64; 2], ([Diff; 2], usize)>,
     /// How many places differ.
     pub differences: usize,
 }
@@ -44,8 +46,55 @@ impl CompareTab {
             views: docs.map(view),
             focus: 0,
             diffed: None,
+            job: Latest::default(),
             differences: 0,
         }
+    }
+}
+
+/// Works something out on a thread for the newest version of the text, one at a time: the
+/// result of an older version stays in use until the newer one is done.
+pub struct Latest<K, T> {
+    running: Option<(K, Receiver<T>)>,
+}
+
+impl<K, T> Default for Latest<K, T> {
+    fn default() -> Self {
+        Self { running: None }
+    }
+}
+
+impl<K: Copy + Send + 'static, T: Send + 'static> Latest<K, T> {
+    /// The finished result, with the version it's of.
+    pub fn poll(&mut self) -> Option<(K, T)> {
+        let (key, rx) = self.running.as_ref()?;
+        let result = match rx.try_recv() {
+            Ok(result) => Some((*key, result)),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        self.running = None;
+        result
+    }
+
+    /// Starts `work` for version `key` unless one is running; repaints when it's done.
+    pub fn start(
+        &mut self,
+        key: K,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) {
+        if self.running.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if tx.send(work()).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        self.running = Some((key, rx));
     }
 }
 
@@ -63,13 +112,16 @@ pub fn show(
     style: &Style,
     base: Id,
 ) {
-    let versions = [docs[0].version, docs[1].version];
-    if cmp.diffed != Some(versions) {
-        let (diffs, differences) = diff(&docs[0].rope, &docs[1].rope);
+    if let Some((versions, (diffs, differences))) = cmp.job.poll() {
         for (view, diff) in cmp.views.iter_mut().zip(diffs) {
             view.set_diff(diff);
         }
         (cmp.diffed, cmp.differences) = (Some(versions), differences);
+    }
+    let versions = [docs[0].version, docs[1].version];
+    if cmp.diffed != Some(versions) {
+        let (a, b) = (docs[0].rope.clone(), docs[1].rope.clone());
+        cmp.job.start(versions, ui.ctx(), move || diff(&a, &b));
     }
     let summary = match cmp.differences {
         0 => "No differences".to_owned(),
@@ -119,9 +171,9 @@ pub fn show(
 /// The marks of both sides, and how many places differ.
 fn diff(a: &Rope, b: &Rope) -> ([Diff; 2], usize) {
     let (old, new) = (lines(a), lines(b));
-    // shortcut: diffs on the UI thread after every edit, cut short after 100 ms (a rougher
-    // result) for huge files that differ a lot; move it to a job if typing lags there.
-    let deadline = Some(Instant::now() + Duration::from_millis(100));
+    // Runs on a thread (see `Latest`); past this, huge files that differ a lot get a rougher
+    // result (more lines marked than needed).
+    let deadline = Some(Instant::now() + Duration::from_secs(2));
     let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, &old, &new, deadline);
     let side = || Diff {
         pad: Vec::new(),

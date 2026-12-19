@@ -67,7 +67,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - Change bars next to the line numbers show what differs from the file as last opened or
     saved: green for added lines, blue for changed ones, a small red triangle where lines
     were deleted. They go when saving or undoing back to the saved text. Only on files (not
-    untitled tabs); worked out with the compare diff while there are unsaved changes only.
+    untitled tabs); worked out with the compare diff on a thread while there are unsaved
+    changes only, so they catch up a moment after typing in a huge file.
   - View > Collapse, also by keys: Alt+Shift+Left collapses one level more, from the deepest
     (every open block whose blocks inside are all collapsed, or that has none);
     Alt+Shift+Right expands one level, from the outermost (the collapsed blocks on screen;
@@ -372,9 +373,10 @@ Also:
   the last few seconds; a tab's whole text is written each time (slow for huge files). A
   file changed by another program while mi-noter was closed gets the unsaved text on top
   without a warning (Ctrl+Z shows the new version on disk).
-- Compare marks whole lines (not the changed words in them), and diffs on the UI thread after
-  each edit (cut short after 100 ms for huge, very different files, which marks more than
-  needed). Folds made in a tab open when its text is edited in a compare tab.
+- Compare marks whole lines (not the changed words in them). Its marks and the change bars
+  are worked out on a thread after each edit (a moment late in huge files, and cut short
+  after 2 s for huge, very different ones, which marks more than needed). Folds made in a
+  tab open when its text is edited in a compare tab.
 - Plot data: times show in UTC; the data is read on the UI thread (tens of ms for a few MB);
   records holding long arrays make very wide tables; Save as PNG captures what's on screen
   (scrolled-away charts aren't in it).

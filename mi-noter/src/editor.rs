@@ -64,9 +64,10 @@ pub struct View {
     pub scroll_to: Option<egui::Vec2>,
     /// Where it's scrolled to, as of the last frame.
     pub offset: egui::Vec2,
-    /// The change bars, and the text version they're of.
+    /// The change bars, the text version they're of, and the diff working out newer ones.
     pub changes: Changes,
     changes_of: Option<u64>,
+    changes_job: crate::compare::Latest<u64, Changes>,
 }
 
 /// What changed since the file was last read or saved, for the bars next to the line
@@ -467,13 +468,22 @@ pub fn show(
     }
 
     // Only while there are unsaved changes, so saved files (and tailed logs) cost nothing.
-    // A compare pane has its own marks; untitled text would be all new.
+    // A compare pane has its own marks; untitled text would be all new. Worked out on a
+    // thread: typing in a huge file doesn't wait for it.
     if view.diff.is_some() || doc.path.is_none() || !doc.is_dirty() {
         view.changes = Changes::default();
         view.changes_of = None;
-    } else if view.changes_of != Some(doc.version) {
-        view.changes = crate::compare::changes(&doc.saved_text, &doc.rope);
-        view.changes_of = Some(doc.version);
+        // One still running compares with the text saved before.
+        view.changes_job = Default::default();
+    } else {
+        if let Some((version, changes)) = view.changes_job.poll() {
+            (view.changes, view.changes_of) = (changes, Some(version));
+        }
+        if view.changes_of != Some(doc.version) {
+            let (base, now) = (doc.saved_text.clone(), doc.rope.clone());
+            let work = move || crate::compare::changes(&base, &now);
+            view.changes_job.start(doc.version, ui.ctx(), work);
+        }
     }
 
     let n_lines = doc.rope.len_lines();

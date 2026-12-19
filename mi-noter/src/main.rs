@@ -2738,6 +2738,18 @@ mod tests {
             // Long enough that the next press isn't a third click.
             self.time += 1.0;
         }
+
+        /// Frames until `done` (work on threads finishing), or panics after 5 s.
+        fn until(&mut self, app: &mut App, done: impl Fn(&App) -> bool) {
+            for _ in 0..500 {
+                self.run(app, vec![]);
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("didn't happen");
+        }
     }
 
     #[test]
@@ -2831,8 +2843,9 @@ mod tests {
         );
         assert_eq!(app.tab().title(), "a.txt ↔ b.txt");
         assert!(app.comparing.is_none());
-        frames.run(&mut app, vec![]);
-        assert_eq!(app.tab().compare.as_ref().unwrap().differences, 2);
+        frames.until(&mut app, |app| {
+            app.tab().compare.as_ref().unwrap().differences == 2
+        });
 
         // The wheel over the left side scrolls the right one along.
         let pane = |frames: &Frames, k| {
@@ -2893,19 +2906,20 @@ mod tests {
         frames.run(&mut app, vec![]);
         assert_eq!(bars(&app), (vec![], vec![]), "a file as read: no bars");
 
+        // Worked out on a thread: a few frames later.
         app.tab_mut().doc.replace(4..7, "TWO", EditKind::Other);
-        frames.run(&mut app, vec![]);
-        assert_eq!(bars(&app), (vec![(1..2, editor::CHANGED)], vec![]));
+        let changed = (vec![(1..2, editor::CHANGED)], vec![]);
+        frames.until(&mut app, |app| bars(app) == changed);
 
         app.run(&frames.ctx.clone(), Command::Save);
         wait_until(&mut app, |app| !app.tab().doc.is_dirty());
         frames.run(&mut app, vec![]);
         assert_eq!(bars(&app), (vec![], vec![]), "saved: no bars");
 
-        // Changes since that save only: line 1 is the saved "TWO" now.
+        // Changes since that save only: line 1 is the saved "TWO" now. One line deleted at
+        // the top.
         app.tab_mut().doc.replace(0..4, "", EditKind::Other);
-        frames.run(&mut app, vec![]);
-        assert_eq!(bars(&app), (vec![], vec![0]), "one line deleted at the top");
+        frames.until(&mut app, |app| bars(app) == (vec![], vec![0]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

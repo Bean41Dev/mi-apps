@@ -57,7 +57,7 @@ command line, settings, `install.sh`. Next: release it with `./release.sh mi-not
 - [ ] Previous / next difference buttons and keys.
 - [ ] Ignore whitespace and case.
 - [ ] Copy a block to the other side (arrows between the panes).
-- [ ] Diff in a job for huge files.
+- [x] Diff on a thread for huge files.
 
 ## Phase 3 (pick from)
 

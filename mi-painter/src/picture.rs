@@ -125,6 +125,7 @@ impl Picture {
         a
     }
 
+    #[cfg(test)]
     pub fn fill(&mut self, a: Area, c: Rgba) {
         let a = a.intersect(self.area());
         for y in a.y0..a.y1 {

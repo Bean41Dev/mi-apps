@@ -25,6 +25,13 @@ complicated.
     Dragging inside the selection lifts its pixels (leaving transparency) and moves them;
     with Ctrl it lifts a copy. They float until put down (another tool, deselect, undo,
     save), so all the dragging is one undo step.
+    Invert selection (the button in the Select tool's options, enabled while there is a
+    selection; Edit menu, Ctrl+I) selects every other pixel, so a selection can be any
+    shape: a `Selection` is its bounds plus a mask (none for a plain rectangle), and its
+    outline (the edges between selected and other pixels, joined into runs) is worked out
+    once when it changes. Moving, copying (unselected pixels transparent), erasing,
+    cropping (to the bounds) and painting all follow the mask; the fill bucket treats
+    unselected pixels as walls.
   - Pencil: one pixel, exactly the colour (no blending), with Bresenham lines between
     pointer samples.
   - Brush and eraser: round, sized (1–500 px, [ and ] change it), smooth or hard edges. A
@@ -91,6 +98,7 @@ mi-painter shows up under "Open with" for pictures. Releasing is covered in
 | `draw.rs` | Drawing: `Stroke` (brush, eraser), `pencil`, `line`, `rectangle`, `ellipse` (coverage functions, smooth or hard edges), `flood` |
 | `history.rs` | `Edit` (the pixels a change touched, by 64×64 tile), `Patch` (tiles or the whole picture), `History` (undo, redo, saved state, 512 MB budget) |
 | `picture.rs` | `Picture` (RGBA, straight alpha), `Area`, `over` and `erase` blending, copy/paste, resize, canvas size, conversions for egui and `image` |
+| `selection.rs` | `Selection`: bounds, mask and outline; rectangle, inverted, moved, cut out of a picture |
 | `files.rs` | Background jobs (load, save, file dialogs) reporting through a channel; `encode` for PNG, JPEG and BMP |
 | `settings.rs` | `Settings`: load, parse, save |
 
@@ -130,7 +138,8 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 ## Known limitations
 
 - One layer; no rotate or flip, no text, no adjustments or effects yet (see TODO.md).
-- Selections are rectangles only.
+- Selections are drawn as rectangles; other shapes only come from inverting (no magic wand
+  or lasso yet).
 - Pasted images that come with text on the clipboard (some browsers' "Copy image") paste
   as text, which mi-painter ignores.
 - JPEG has no transparency (saved on white); BMP is saved with an alpha channel, which some

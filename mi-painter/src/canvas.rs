@@ -33,9 +33,9 @@ pub enum Input {
 }
 
 /// What's drawn over the picture.
-pub struct Overlay {
-    /// (x, y, w, h) in picture pixels.
-    pub selection: Option<(isize, isize, usize, usize)>,
+pub struct Overlay<'a> {
+    /// The selection's outline: its top left in picture pixels and its edges from there.
+    pub selection: Option<(isize, isize, &'a [[Pos2; 2]])>,
     /// The brush's diameter in picture pixels, shown as a circle at the pointer.
     pub brush: Option<f32>,
     pub grid: bool,
@@ -270,30 +270,18 @@ impl Canvas {
                 }
             }
 
-            if let Some((x, y, w, h)) = overlay.selection {
-                let r = Rect::from_min_max(
-                    to_screen(x as f32, y as f32),
-                    to_screen((x + w as isize) as f32, (y + h as isize) as f32),
-                );
-                let corners = [
-                    r.left_top(),
-                    r.right_top(),
-                    r.right_bottom(),
-                    r.left_bottom(),
-                    r.left_top(),
-                ];
-                painter.rect_stroke(
-                    r,
-                    0.0,
-                    Stroke::new(1.0, Color32::WHITE),
-                    egui::StrokeKind::Middle,
-                );
-                painter.extend(egui::Shape::dashed_line(
-                    &corners,
-                    Stroke::new(1.0, Color32::BLACK),
-                    4.0,
-                    4.0,
-                ));
+            // Dashed black on white, along each edge between selected and other pixels.
+            if let Some((x, y, edges)) = overlay.selection {
+                for [a, b] in edges {
+                    let a = to_screen(x as f32 + a.x, y as f32 + a.y);
+                    let b = to_screen(x as f32 + b.x, y as f32 + b.y);
+                    if !Rect::from_two_pos(a, b).expand(1.0).intersects(clip) {
+                        continue;
+                    }
+                    painter.line_segment([a, b], Stroke::new(1.0, Color32::WHITE));
+                    let dashes = egui::Shape::dashed_line(&[a, b], (1.0, Color32::BLACK), 4.0, 4.0);
+                    painter.extend(dashes);
+                }
             }
 
             // The pointer.

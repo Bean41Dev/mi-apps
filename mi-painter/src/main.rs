@@ -6,6 +6,7 @@ mod draw;
 mod files;
 mod history;
 mod picture;
+mod selection;
 mod settings;
 
 use std::path::PathBuf;
@@ -98,6 +99,7 @@ enum Command {
     Paste,
     SelectAll,
     Deselect,
+    InvertSelection,
     Delete,
     Crop,
     Resize,
@@ -118,7 +120,7 @@ const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
 /// variants come first. Copy, cut and paste come as clipboard events.
-const SHORTCUTS: [(Modifiers, Key, Command); 19] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 20] = [
     (CMD_SHIFT, Key::S, Command::SaveAs),
     (CMD_SHIFT, Key::Z, Command::Redo),
     (CMD_SHIFT, Key::X, Command::Crop),
@@ -131,6 +133,7 @@ const SHORTCUTS: [(Modifiers, Key, Command); 19] = [
     (CMD, Key::Y, Command::Redo),
     (CMD, Key::A, Command::SelectAll),
     (CMD, Key::D, Command::Deselect),
+    (CMD, Key::I, Command::InvertSelection),
     (CMD, Key::R, Command::Resize),
     (CMD, Key::Plus, Command::ZoomIn),
     (CMD, Key::Equals, Command::ZoomIn),
@@ -491,6 +494,7 @@ impl App {
                 self.doc.select_all();
             }
             Command::Deselect => self.doc.deselect(),
+            Command::InvertSelection => self.doc.invert_selection(),
             Command::Delete => self.doc.delete(),
             Command::Crop => self.doc.crop_to_selection(),
             Command::Resize => {
@@ -575,6 +579,7 @@ impl App {
                 ui.separator();
                 item(ui, "Select All", "Ctrl+A", Command::SelectAll);
                 item(ui, "Deselect", "Ctrl+D", Command::Deselect);
+                item(ui, "Invert Selection", "Ctrl+I", Command::InvertSelection);
             });
             ui.menu_button("View", |ui| {
                 item(ui, "Zoom In", "Ctrl++", Command::ZoomIn);
@@ -701,6 +706,16 @@ impl App {
                 ui.weak("Click: primary colour; right-click: secondary");
             }
             Tool::Select => {
+                let invert = egui::Button::new("Invert selection");
+                let can = self.doc.selection().is_some();
+                if ui
+                    .add_enabled(can, invert)
+                    .on_hover_text("Ctrl+I")
+                    .clicked()
+                {
+                    self.doc.invert_selection();
+                }
+                ui.separator();
                 ui.weak("Drag to select; drag inside the selection to move it (with Ctrl: a copy)");
             }
             Tool::Brush | Tool::Eraser | Tool::Line => {}
@@ -1230,8 +1245,9 @@ impl eframe::App for App {
             }
         }
 
+        let changed = self.doc.take_changed();
         let overlay = Overlay {
-            selection: self.doc.selection(),
+            selection: self.doc.outline(),
             brush: matches!(self.tool, Tool::Brush | Tool::Eraser).then_some(self.opts.size),
             grid: self.grid,
             cursor: match self.tool {
@@ -1241,7 +1257,6 @@ impl eframe::App for App {
                 _ => egui::CursorIcon::Crosshair,
             },
         };
-        let changed = self.doc.take_changed();
         let inputs = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {

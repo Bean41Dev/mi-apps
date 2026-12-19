@@ -293,8 +293,9 @@ fn shape(
     }
 }
 
-/// Fills the pixels of similar colour connected to (x, y) with exactly `color`. `tolerance`
-/// (0..=100 %) is how different a pixel may be from the one clicked. The pixels changed.
+/// Fills the pixels of similar colour connected to (x, y) with exactly `color`, among the
+/// `selected` ones in `clip`. `tolerance` (0..=100 %) is how different a pixel may be from the
+/// one clicked. The pixels changed.
 pub fn flood(
     pic: &mut Picture,
     edit: &mut Edit,
@@ -302,8 +303,9 @@ pub fn flood(
     (x, y): (usize, usize),
     color: Rgba,
     tolerance: u8,
+    selected: impl Fn(usize, usize) -> bool,
 ) -> Area {
-    if !clip.contains(x, y) {
+    if !clip.contains(x, y) || !selected(x, y) {
         return Area::default();
     }
     // Compared premultiplied, so every fully transparent pixel counts as the same colour.
@@ -312,10 +314,11 @@ pub fn flood(
         [m(r), m(g), m(b), a]
     };
     let (seed, limit) = (pre(pic.get(x, y)), tolerance as u32 * 255 / 100);
-    let like = |p: Rgba| {
+    let similar = |p: Rgba| {
         let p = pre(p);
         (0..4).all(|i| p[i].abs_diff(seed[i]) as u32 <= limit)
     };
+    let like = |x: usize, y: usize| selected(x, y) && similar(pic.get(x, y));
     let index = |x: usize, y: usize| (y - clip.y0) * clip.w() + x - clip.x0;
     let mut seen = vec![false; clip.w() * clip.h()];
     let (mut spans, mut stack) = (Vec::new(), vec![(x, y)]);
@@ -324,10 +327,10 @@ pub fn flood(
             continue;
         }
         let (mut l, mut r) = (x, x);
-        while l > clip.x0 && !seen[index(l - 1, y)] && like(pic.get(l - 1, y)) {
+        while l > clip.x0 && !seen[index(l - 1, y)] && like(l - 1, y) {
             l -= 1;
         }
-        while r + 1 < clip.x1 && !seen[index(r + 1, y)] && like(pic.get(r + 1, y)) {
+        while r + 1 < clip.x1 && !seen[index(r + 1, y)] && like(r + 1, y) {
             r += 1;
         }
         for i in l..=r {
@@ -340,10 +343,10 @@ pub fn flood(
             }
             let mut i = l;
             while i <= r {
-                if !seen[index(i, ny)] && like(pic.get(i, ny)) {
+                if !seen[index(i, ny)] && like(i, ny) {
                     stack.push((i, ny));
                     // One seed per run of similar pixels.
-                    while i <= r && like(pic.get(i, ny)) {
+                    while i <= r && like(i, ny) {
                         i += 1;
                     }
                 }
@@ -500,7 +503,15 @@ mod tests {
         }
         pic.set(0, 0, [250, 250, 250, 255]);
         let mut edit = Edit::default();
-        flood(&mut pic, &mut edit, Area::new(0, 0, 5, 2), (4, 0), BLUE, 0);
+        flood(
+            &mut pic,
+            &mut edit,
+            Area::new(0, 0, 5, 2),
+            (4, 0),
+            BLUE,
+            0,
+            |_, _| true,
+        );
         assert_eq!(
             rows(&pic),
             ["?.rbb", "..rbb", "....."],
@@ -513,7 +524,15 @@ mod tests {
         }
         {
             let all = pic.area();
-            flood(&mut pic, &mut Edit::default(), all, (4, 0), BLUE, 5)
+            flood(
+                &mut pic,
+                &mut Edit::default(),
+                all,
+                (4, 0),
+                BLUE,
+                5,
+                |_, _| true,
+            )
         };
         assert_eq!(
             rows(&pic),

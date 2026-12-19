@@ -7,6 +7,7 @@ use eframe::egui::Pos2;
 use crate::draw::{self, ShapeFill, ShapeStyle, Stroke};
 use crate::history::{Edit, History, Patch};
 use crate::picture::{Area, CLEAR, Picture, Rgba};
+use crate::selection::Selection;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -44,14 +45,17 @@ impl Default for Options {
     }
 }
 
-/// Pixels lifted off the picture (a moved selection, or pasted) and laid on it at (x, y),
-/// until they're put down: one undo step for all the moving.
+/// Pixels lifted off the picture (a moved selection, or pasted) and laid on it with their top
+/// left at (x, y), until they're put down: one undo step for all the moving.
 struct Float {
+    /// The selected pixels (the others transparent), the size of `sel.bounds`.
     pixels: Picture,
+    /// Where they were lifted from (or the pasted rectangle).
+    sel: Selection,
     x: isize,
     y: isize,
-    /// Where they were lifted from (left transparent), unless copied with Ctrl.
-    cleared: Option<Area>,
+    /// The lifted pixels are left transparent (not when copied with Ctrl, nor for a paste).
+    clear: bool,
     edit: Edit,
 }
 
@@ -77,7 +81,7 @@ pub struct Doc {
     pub pic: Picture,
     pub path: Option<PathBuf>,
     pub history: History,
-    selection: Option<Area>,
+    selection: Option<Selection>,
     float: Option<Float>,
     gesture: Gesture,
     /// Within this while painting (the selection when there is one).
@@ -111,29 +115,42 @@ impl Doc {
         std::mem::take(&mut self.changed)
     }
 
-    /// The selection as shown: where the floating pixels are (which may reach past the
-    /// edges) or the selected area. (x, y, w, h).
+    /// Around the selection as shown (the floating pixels where they are, which may reach
+    /// past the edges): (x, y, w, h).
     pub fn selection(&self) -> Option<(isize, isize, usize, usize)> {
-        match (&self.float, self.selection) {
+        match (&self.float, &self.selection) {
             (Some(f), _) => Some((f.x, f.y, f.pixels.w, f.pixels.h)),
-            (None, Some(a)) => Some((a.x0 as isize, a.y0 as isize, a.w(), a.h())),
+            (None, Some(s)) => {
+                let b = s.bounds;
+                Some((b.x0 as isize, b.y0 as isize, b.w(), b.h()))
+            }
             (None, None) => None,
         }
     }
 
-    fn selected_area(&self) -> Option<Area> {
-        let (x, y, w, h) = self.selection()?;
-        let at = |v: isize| v.max(0) as usize;
-        let a = Area::new(at(x), at(y), at(x + w as isize), at(y + h as isize));
-        Some(a.intersect(self.pic.area())).filter(|a| !a.is_empty())
+    /// The selection's outline to draw: its top left and its edges from there.
+    pub fn outline(&self) -> Option<(isize, isize, &[[Pos2; 2]])> {
+        match (&self.float, &self.selection) {
+            (Some(f), _) => Some((f.x, f.y, &f.sel.outline)),
+            (None, Some(s)) => Some((s.bounds.x0 as isize, s.bounds.y0 as isize, &s.outline)),
+            (None, None) => None,
+        }
     }
 
-    /// Whether `p` is in the selection (where dragging moves it).
+    /// Whether `p` is on a selected pixel (where dragging moves the selection).
     pub fn in_selection(&self, p: Pos2) -> bool {
-        self.selection().is_some_and(|(x, y, w, h)| {
-            (x as f32..(x + w as isize) as f32).contains(&p.x)
-                && (y as f32..(y + h as isize) as f32).contains(&p.y)
-        })
+        let (x, y) = (p.x.floor() as isize, p.y.floor() as isize);
+        let (sel, dx, dy) = match (&self.float, &self.selection) {
+            (Some(f), _) => (
+                &f.sel,
+                f.x - f.sel.bounds.x0 as isize,
+                f.y - f.sel.bounds.y0 as isize,
+            ),
+            (None, Some(s)) => (s, 0, 0),
+            (None, None) => return false,
+        };
+        let (x, y) = (x - dx, y - dy);
+        x >= 0 && y >= 0 && sel.contains(x as usize, y as usize)
     }
 
     /// Puts floating pixels down: one undo step.
@@ -142,14 +159,26 @@ impl Doc {
             if !f.edit.is_empty() {
                 self.history.push(Patch::from(f.edit));
             }
-            self.selection = self.selected_after(f.x, f.y, f.pixels.w, f.pixels.h);
+            let b = f.sel.bounds;
+            let (dx, dy) = (f.x - b.x0 as isize, f.y - b.y0 as isize);
+            self.selection = f.sel.moved(dx, dy, self.pic.area());
         }
     }
 
-    fn selected_after(&self, x: isize, y: isize, w: usize, h: usize) -> Option<Area> {
-        let at = |v: isize| v.max(0) as usize;
-        let a = Area::new(at(x), at(y), at(x + w as isize), at(y + h as isize));
-        Some(a.intersect(self.pic.area())).filter(|a| !a.is_empty())
+    /// Puts back the pixels outside the selection that `edit` changed in `changed`, so
+    /// painting stays in it.
+    fn keep_selected(&mut self, edit: &Edit, changed: Area) {
+        let Some(sel) = self.selection.as_ref().filter(|s| !s.is_rect()) else {
+            return;
+        };
+        for y in changed.y0..changed.y1 {
+            for x in changed.x0..changed.x1 {
+                if !sel.contains(x, y) {
+                    let was = edit.before(&self.pic, x, y);
+                    self.pic.set(x, y, was);
+                }
+            }
+        }
     }
 
     /// Lays the floating pixels at (x, y), from the original picture.
@@ -157,10 +186,17 @@ impl Doc {
         let Some(f) = &mut self.float else { return };
         let pic = &mut self.pic;
         let mut changed = f.edit.restore(pic);
-        if let Some(c) = f.cleared {
-            f.edit.keep(pic, c);
-            pic.fill(c, CLEAR);
-            changed = changed.union(c);
+        if f.clear {
+            let b = f.sel.bounds.intersect(pic.area());
+            f.edit.keep(pic, b);
+            for py in b.y0..b.y1 {
+                for px in b.x0..b.x1 {
+                    if f.sel.contains(px, py) {
+                        pic.set(px, py, CLEAR);
+                    }
+                }
+            }
+            changed = changed.union(b);
         }
         let at = |v: isize| v.max(0) as usize;
         let to = Area::new(
@@ -189,15 +225,17 @@ impl Doc {
     ) -> Option<Rgba> {
         if tool == Tool::Select && self.in_selection(p) {
             if self.float.is_none() {
-                let a = self.selected_area()?;
+                let sel = self.selection.take()?;
+                let (x, y) = (sel.bounds.x0 as isize, sel.bounds.y0 as isize);
                 self.float = Some(Float {
-                    pixels: self.pic.copy(a),
-                    x: a.x0 as isize,
-                    y: a.y0 as isize,
-                    cleared: (!ctrl).then_some(a),
+                    pixels: sel.cut_out(&self.pic),
+                    sel,
+                    x,
+                    y,
+                    clear: !ctrl,
                     edit: Edit::default(),
                 });
-                self.place(a.x0 as isize, a.y0 as isize);
+                self.place(x, y);
             }
             let f = self.float.as_ref()?;
             self.gesture = Gesture::Moving(p, (f.x, f.y));
@@ -205,7 +243,7 @@ impl Doc {
         }
         self.commit();
         let pic_area = self.pic.area();
-        self.clip = self.selection.unwrap_or(pic_area);
+        self.clip = self.selection.as_ref().map_or(pic_area, |s| s.bounds);
         let inside = |p: Pos2| p.x >= 0.0 && p.y >= 0.0;
         let cell = (p.x.floor() as i64, p.y.floor() as i64);
         let (x, y) = (cell.0.max(0) as usize, cell.1.max(0) as usize);
@@ -227,7 +265,8 @@ impl Doc {
             Tool::Fill => {
                 if inside(p) {
                     let mut edit = Edit::default();
-                    let clip = self.clip;
+                    let (clip, selection) = (self.clip, &self.selection);
+                    let selected = |x, y| selection.as_ref().is_none_or(|s| s.contains(x, y));
                     let changed = draw::flood(
                         &mut self.pic,
                         &mut edit,
@@ -235,6 +274,7 @@ impl Doc {
                         (x, y),
                         colors[0],
                         opts.tolerance,
+                        selected,
                     );
                     self.finish(edit, changed);
                 }
@@ -244,6 +284,7 @@ impl Doc {
                 let mut edit = Edit::default();
                 let changed =
                     draw::pencil(&mut self.pic, &mut edit, self.clip, cell, cell, colors[0]);
+                self.keep_selected(&edit, changed);
                 self.changed = self.changed.union(changed);
                 Gesture::Pencil(cell, colors[0], edit)
             }
@@ -253,6 +294,7 @@ impl Doc {
                     Stroke::new(&self.pic, colors[0], erase, opts.size, opts.smooth, p);
                 let mut edit = Edit::default();
                 let changed = stroke.to(&mut self.pic, &mut edit, self.clip, p);
+                self.keep_selected(&edit, changed);
                 self.changed = self.changed.union(changed);
                 Gesture::Stroke(stroke, edit)
             }
@@ -278,11 +320,13 @@ impl Doc {
             Gesture::None => {}
             Gesture::Stroke(stroke, edit) => {
                 let changed = stroke.to(&mut self.pic, edit, self.clip, p);
+                self.keep_selected(edit, changed);
                 self.changed = self.changed.union(changed);
             }
             Gesture::Pencil(last, color, edit) => {
                 let cell = (p.x.floor() as i64, p.y.floor() as i64);
                 let changed = draw::pencil(&mut self.pic, edit, self.clip, *last, cell, *color);
+                self.keep_selected(edit, changed);
                 self.changed = self.changed.union(changed);
                 *last = cell;
             }
@@ -291,7 +335,7 @@ impl Doc {
                 let (lo, hi) = draw::cells(*from, p);
                 let at = |v: f32| v.max(0.0) as usize;
                 let a = Area::new(at(lo.x), at(lo.y), at(hi.x), at(hi.y));
-                self.selection = Some(a.intersect(self.pic.area())).filter(|a| !a.is_empty());
+                self.selection = Selection::rect(a.intersect(self.pic.area()));
             }
             Gesture::Moving(from, (x, y)) => {
                 let d = p - *from;
@@ -328,11 +372,13 @@ impl Doc {
         };
         let mut changed = edit.restore(&mut self.pic);
         let (pic, clip) = (&mut self.pic, self.clip);
-        changed = changed.union(match tool {
+        let drawn = match tool {
             Tool::Line => draw::line(pic, edit, clip, *from, to, *style),
             Tool::Rectangle => draw::rectangle(pic, edit, clip, *from, to, *style),
             _ => draw::ellipse(pic, edit, clip, *from, to, *style),
-        });
+        };
+        self.keep_selected(edit, drawn);
+        changed = changed.union(drawn);
         self.changed = self.changed.union(changed);
     }
 
@@ -376,9 +422,11 @@ impl Doc {
     fn after_history(&mut self, changed: Area) {
         self.changed = self.changed.union(changed);
         // A size change (crop, resize) makes the selection meaningless.
+        let all = self.pic.area();
         if self
             .selection
-            .is_some_and(|s| s.intersect(self.pic.area()) != s)
+            .as_ref()
+            .is_some_and(|s| s.bounds.intersect(all) != s.bounds)
         {
             self.selection = None;
         }
@@ -386,7 +434,7 @@ impl Doc {
 
     pub fn select_all(&mut self) {
         self.commit();
-        self.selection = Some(self.pic.area());
+        self.selection = Selection::rect(self.pic.area());
     }
 
     pub fn deselect(&mut self) {
@@ -394,34 +442,53 @@ impl Doc {
         self.selection = None;
     }
 
-    /// The selected pixels, or the whole picture.
+    /// Selects what isn't selected (nothing, when all of it was).
+    pub fn invert_selection(&mut self) {
+        self.commit();
+        let all = self.pic.area();
+        self.selection = self.selection.as_ref().and_then(|s| s.inverted(all));
+    }
+
+    /// The selected pixels (the others in their bounds transparent), or the whole picture.
     pub fn copy(&self) -> Picture {
-        match self.selection() {
-            Some(_) if self.float.is_some() => self.float.as_ref().unwrap().pixels.clone(),
-            Some(_) => self.pic.copy(self.selected_area().unwrap_or_default()),
-            None => self.pic.clone(),
+        match (&self.float, &self.selection) {
+            (Some(f), _) => f.pixels.clone(),
+            (None, Some(s)) => s.cut_out(&self.pic),
+            (None, None) => self.pic.clone(),
         }
     }
 
     /// Makes the selected pixels transparent.
     pub fn delete(&mut self) {
         self.commit();
-        if let Some(a) = self.selected_area() {
-            let mut edit = Edit::default();
-            edit.keep(&self.pic, a);
-            self.pic.fill(a, CLEAR);
-            self.finish(edit, a);
+        let Some(sel) = &self.selection else { return };
+        let b = sel.bounds;
+        let mut edit = Edit::default();
+        edit.keep(&self.pic, b);
+        for y in b.y0..b.y1 {
+            for x in b.x0..b.x1 {
+                if sel.contains(x, y) {
+                    self.pic.set(x, y, CLEAR);
+                }
+            }
         }
+        self.finish(edit, b);
     }
 
     /// `pixels` floating at (x, y), selected, ready to be dragged into place.
     pub fn paste(&mut self, pixels: Picture, x: isize, y: isize) {
         self.commit();
+        let at = |v: isize| v.max(0) as usize;
+        let rect = Area::new(at(x), at(y), at(x) + pixels.w, at(y) + pixels.h);
+        let Some(sel) = Selection::rect(rect) else {
+            return;
+        };
         self.float = Some(Float {
             pixels,
+            sel,
             x,
             y,
-            cleared: None,
+            clear: false,
             edit: Edit::default(),
         });
         self.place(x, y);
@@ -436,10 +503,11 @@ impl Doc {
         self.changed = self.pic.area();
     }
 
+    /// To the selection's bounds; unselected pixels in them become transparent.
     pub fn crop_to_selection(&mut self) {
         self.commit();
-        if let Some(a) = self.selected_area() {
-            let cropped = self.pic.copy(a);
+        if let Some(sel) = &self.selection {
+            let cropped = sel.cut_out(&self.pic);
             self.replace(cropped);
         }
     }
@@ -525,6 +593,62 @@ mod tests {
         d.press(Tool::Select, opts, pos2(10.0, 5.0), [RED, WHITE], false);
         d.release(pos2(10.2, 5.2));
         assert_eq!(d.selection(), None);
+    }
+
+    /// A 20 × 10 picture with everything but (5..10, 3..7) selected.
+    fn inverted() -> Doc {
+        let mut d = doc();
+        let opts = Options::default();
+        d.press(Tool::Select, opts, pos2(5.0, 3.0), [RED, WHITE], false);
+        d.drag(pos2(9.5, 6.5), false);
+        d.release(pos2(9.5, 6.5));
+        d.invert_selection();
+        d
+    }
+
+    #[test]
+    fn an_inverted_selection_keeps_painting_and_filling_out_of_the_hole() {
+        let mut d = inverted();
+        assert_eq!(d.selection(), Some((0, 0, 20, 10)));
+        assert!(d.in_selection(pos2(1.0, 1.0)) && !d.in_selection(pos2(7.0, 5.0)));
+        let opts = Options::default();
+        d.press(Tool::Brush, opts, pos2(1.0, 5.0), [RED, WHITE], false);
+        d.drag(pos2(19.0, 5.0), false);
+        d.release(pos2(19.0, 5.0));
+        assert_eq!(
+            (d.pic.get(2, 5), d.pic.get(7, 5), d.pic.get(15, 5)),
+            (RED, WHITE, RED)
+        );
+        d.undo();
+        d.press(Tool::Fill, opts, pos2(0.5, 0.5), [RED, WHITE], false);
+        d.release(pos2(0.5, 0.5));
+        assert_eq!((d.pic.get(19, 9), d.pic.get(7, 5)), (RED, WHITE));
+    }
+
+    #[test]
+    fn delete_copy_and_move_take_only_the_selected_pixels() {
+        let mut d = inverted();
+        d.delete();
+        assert_eq!((d.pic.get(0, 0), d.pic.get(7, 5)), (CLEAR, WHITE));
+        d.undo();
+        let copy = d.copy();
+        assert_eq!(
+            (copy.w, copy.h, copy.get(0, 0), copy.get(7, 5)),
+            (20, 10, WHITE, CLEAR)
+        );
+        // Ctrl+drag a copy of the frame 1 pixel right: the hole's left edge gets covered.
+        d.press(
+            Tool::Select,
+            Options::default(),
+            pos2(1.0, 1.0),
+            [RED, WHITE],
+            true,
+        );
+        d.drag(pos2(2.0, 1.0), false);
+        d.release(pos2(2.0, 1.0));
+        d.commit();
+        assert_eq!(d.selection(), Some((1, 0, 19, 10)));
+        assert!(!d.in_selection(pos2(7.0, 5.0)) && d.in_selection(pos2(5.0, 5.0)));
     }
 
     #[test]

@@ -9,8 +9,8 @@ a maze of menus.
   ellipse, fill bucket and colour picker. Each has a key (B for brush, E for eraser…), shown
   when you point at it.
 - **Two colours**: the left mouse button paints in the primary colour, the right one in the
-  secondary. Pick them from the palette (left or right click) or the colour picker; X swaps
-  them. Half-transparent colours work everywhere.
+  secondary. Pick them from the palette (left or right click) or the colour picker, which
+  takes hex codes too; X swaps them. Half-transparent colours work everywhere.
 - **Shapes** as an outline, filled, or both (outline and fill in your two colours), with
   smooth or hard edges. Shift draws squares, circles and lines at 15° steps.
 - **Selections**: drag to select, then drag the selection to move it (with Ctrl to move a

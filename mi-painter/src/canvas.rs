@@ -43,6 +43,23 @@ pub struct Overlay {
     pub cursor: CursorIcon,
 }
 
+/// The pointer over the picture: a 1-point circle with a cross inside reaching it, centred on
+/// a screen pixel so the lines stay sharp. A faint light halo keeps it visible on dark parts.
+fn crosshair(painter: &egui::Painter, at: Pos2) {
+    // 15 points across: an odd size, so the centre is one pixel.
+    const R: f32 = 7.0;
+    let c = pos2(
+        painter.round_to_pixel_center(at.x),
+        painter.round_to_pixel_center(at.y),
+    );
+    let halo = Stroke::new(3.0, Color32::from_white_alpha(110));
+    for stroke in [halo, Stroke::new(1.0, Color32::BLACK)] {
+        painter.circle_stroke(c, R, stroke);
+        painter.line_segment([c - vec2(R, 0.0), c + vec2(R, 0.0)], stroke);
+        painter.line_segment([c - vec2(0.0, R), c + vec2(0.0, R)], stroke);
+    }
+}
+
 /// A zoom to apply on the next frame, around a point on screen (None: the view's centre).
 struct ZoomTo(f32, Option<Pos2>);
 
@@ -332,7 +349,6 @@ impl Canvas {
                 None => {}
             }
             if hovered && self.down != Some(PointerButton::Middle) {
-                ui.ctx().set_cursor_icon(overlay.cursor);
                 if let Some(d) = overlay.brush {
                     let r = d / 2.0 * self.zoom;
                     if r >= 3.0 {
@@ -340,6 +356,13 @@ impl Canvas {
                         painter.circle_stroke(at, r, Stroke::new(1.0, Color32::BLACK));
                         painter.circle_stroke(at, r + 1.0, Stroke::new(1.0, Color32::WHITE));
                     }
+                }
+                match overlay.cursor {
+                    CursorIcon::Crosshair => {
+                        ui.ctx().set_cursor_icon(CursorIcon::None);
+                        crosshair(painter, self.last);
+                    }
+                    cursor => ui.ctx().set_cursor_icon(cursor),
                 }
             }
         });

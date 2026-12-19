@@ -251,6 +251,8 @@ struct App {
     opts: Options,
     /// Primary (left button) and secondary (right button).
     colors: [Rgba; 2],
+    /// Their hex fields in the colour pickers, while typed in.
+    hex: [String; 2],
     /// Which button pressed the gesture being dragged.
     button: PointerButton,
     grid: bool,
@@ -278,6 +280,7 @@ impl App {
             tool: Tool::Brush,
             opts: Options::default(),
             colors: [[0, 0, 0, 255], WHITE],
+            hex: Default::default(),
             button: PointerButton::Primary,
             grid: false,
             jobs: Jobs::new(ctx),
@@ -729,17 +732,7 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let [r, g, b, a] = self.colors[i];
-            let mut c = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-            let picked = egui::color_picker::color_edit_button_srgba(
-                ui,
-                &mut c,
-                egui::color_picker::Alpha::OnlyBlend,
-            )
-            .on_hover_text(name);
-            if picked.changed() {
-                self.colors[i] = c.to_srgba_unmultiplied();
-            }
+            color_well(ui, i, &mut self.colors[i], &mut self.hex[i], name);
         }
         if ui
             .add(egui::Button::new(icon::ARROWS_LEFT_RIGHT).frame_when_inactive(false))
@@ -1029,6 +1022,71 @@ impl App {
             // Cancelled: nothing to do.
             _ => {}
         }
+    }
+}
+
+/// A colour swatch that opens a colour picker with a hex field.
+fn color_well(ui: &mut egui::Ui, salt: usize, color: &mut Rgba, hex: &mut String, hint: &str) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 22.0), egui::Sense::click());
+    let [r, g, b, a] = *color;
+    let shown = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    egui::color_picker::show_color_at(ui.painter(), shown, rect);
+    let stroke = ui.visuals().widgets.inactive.fg_stroke;
+    ui.painter()
+        .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+    let response = response.on_hover_text(hint);
+    egui::Popup::menu(&response)
+        .id(egui::Id::unique(("color_well", salt)))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().slider_width = 275.0;
+            let mut c = shown;
+            let alpha = egui::color_picker::Alpha::OnlyBlend;
+            if egui::color_picker::color_picker_color32(ui, &mut c, alpha) {
+                *color = c.to_srgba_unmultiplied();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Hex");
+                let field = egui::TextEdit::singleline(hex)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(90.0);
+                let field = ui
+                    .add(field)
+                    .on_hover_text("#RRGGBB, #RGB, or #RRGGBBAA with opacity");
+                if !field.has_focus() {
+                    *hex = to_hex(*color);
+                } else if field.changed()
+                    && let Some(c) = parse_hex(hex)
+                {
+                    *color = c;
+                }
+            });
+        });
+}
+
+/// `#RRGGBB`, or `#RRGGBBAA` when not fully opaque.
+fn to_hex([r, g, b, a]: Rgba) -> String {
+    match a {
+        255 => format!("#{r:02X}{g:02X}{b:02X}"),
+        a => format!("#{r:02X}{g:02X}{b:02X}{a:02X}"),
+    }
+}
+
+/// `#RGB`, `#RRGGBB` or `#RRGGBBAA`, with or without the `#`.
+fn parse_hex(text: &str) -> Option<Rgba> {
+    let t = text.trim().trim_start_matches('#');
+    if !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok();
+    match t.len() {
+        3 => {
+            let d = |i: usize| u8::from_str_radix(&t[i..i + 1], 16).ok().map(|v| v * 17);
+            Some([d(0)?, d(1)?, d(2)?, 255])
+        }
+        6 => Some([byte(0)?, byte(2)?, byte(4)?, 255]),
+        8 => Some([byte(0)?, byte(2)?, byte(4)?, byte(6)?]),
+        _ => None,
     }
 }
 
@@ -1325,6 +1383,20 @@ mod tests {
             Picture::new(30, 20, [9, 8, 7, 255])
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hex_colours_in_the_usual_forms() {
+        assert_eq!(parse_hex("#FF8000"), Some([255, 128, 0, 255]));
+        assert_eq!(parse_hex(" ff8000 "), Some([255, 128, 0, 255]));
+        assert_eq!(parse_hex("#f80"), Some([255, 136, 0, 255]));
+        assert_eq!(parse_hex("#FF800080"), Some([255, 128, 0, 128]));
+        for bad in ["", "#12", "#12345", "#GG0000", "#ÿÿÿ"] {
+            assert_eq!(parse_hex(bad), None, "{bad}");
+        }
+        for c in [[255, 128, 0, 255], [1, 2, 3, 4]] {
+            assert_eq!(parse_hex(&to_hex(c)), Some(c));
+        }
     }
 
     #[test]

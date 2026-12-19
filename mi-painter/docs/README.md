@@ -40,9 +40,11 @@ complicated.
     premultiplied alpha, so every fully transparent pixel counts as the same colour).
   - Colour picker: sets the colour of the button clicked.
   - Painting stays inside the selection, when there is one.
-- **Colours**: primary (left button) and secondary (right button) under the tools, with egui's
-  colour picker (alpha included); X swaps them. The palette under the picture has 28
-  colours, transparent included; left click sets the primary, right click the secondary.
+- **Colours**: primary (left button) and secondary (right button) under the tools; a click
+  opens egui's colour picker (alpha included) with a Hex field under it (`#RRGGBB`, `#RGB`,
+  or `#RRGGBBAA` with opacity; it follows the picker while not typed in). X swaps them.
+  The palette under the picture has 28 colours, transparent included; left click sets the
+  primary, right click the secondary.
 - **Clipboard**: Ctrl+C / Ctrl+X copy (and cut) the selection, or the whole picture without
   one; Delete erases the selection. Ctrl+V (or Edit > Paste) pastes an image: it floats at the
   top left of the view, selected, with the Select tool on, to drag into place. An image
@@ -52,7 +54,10 @@ complicated.
   actual size, Ctrl+B fit to window; a newly opened picture fits the window but isn't made
   bigger. The wheel scrolls (Shift+wheel sideways), the middle button drags the view.
   Pixels stay sharp when zoomed in; View > Pixel Grid shows them from 800 % up.
-  Transparency shows as a checkerboard.
+  Transparency shows as a checkerboard. Over the picture the pointer is a 1-point circle
+  (radius 7) with a cross inside reaching it, centred on a screen pixel so the lines are
+  sharp, with a faint light halo for dark parts; the brush and eraser add a circle of their
+  size; over a selection with the Select tool it's the Move pointer.
 - **Image**: Crop to Selection (Ctrl+Shift+X), Resize (Ctrl+R; keeps proportions unless
   told not to, scaled with Catmull-Rom on premultiplied alpha so transparent edges stay
   clean), Canvas Size (Ctrl+Shift+R; where the picture goes in a 3×3 grid, new space

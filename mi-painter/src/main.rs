@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, PointerButton, ViewportCommand};
 use mi_kit::launch::run_in_background;
+use mi_kit::recent::{self, Recent};
 use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
 use mi_kit::wayland;
@@ -38,12 +39,17 @@ fn main() -> eframe::Result {
     let mut paths = paths.into_iter();
     let first = paths.next();
     paths.for_each(open_window);
+    // shortcut: every window opens where the last one closed (on X11 exactly on top of each
+    // other); offset new windows if that bothers.
+    let window = mi_kit::window::load("mi-painter");
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("mi-painter")
-            .with_app_id("mi-painter")
-            .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([640.0, 420.0]),
+        viewport: window.viewport(
+            egui::ViewportBuilder::default()
+                .with_title("mi-painter")
+                .with_app_id("mi-painter")
+                .with_min_inner_size([640.0, 420.0]),
+            [1100.0, 760.0],
+        ),
         ..Default::default()
     };
     eframe::run_native(
@@ -63,6 +69,8 @@ fn main() -> eframe::Result {
                 updates.check(&cc.egui_ctx);
             }
             let mut app = App::new(cc.egui_ctx.clone(), settings, updates);
+            app.window = window;
+            app.recent = Recent::load("mi-painter", RECENT);
             let sender = app.jobs.sender();
             app.wayland = wayland::start(cc, "mi-painter", move |paths| {
                 let _ = sender.send(Done::Dropped(paths));
@@ -89,6 +97,8 @@ fn open_window(path: PathBuf) {
 enum Command {
     New,
     Open,
+    OpenRecent(usize),
+    ClearRecent,
     Save,
     SaveAs,
     Quit,
@@ -105,6 +115,9 @@ enum Command {
     Resize,
     CanvasSize,
     Rotate,
+    /// Left to right (true) or top to bottom.
+    Flip(bool),
+    PasteNew,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -118,10 +131,12 @@ enum Command {
 
 const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+const CMD_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
 
 /// Checked in order, and a pattern without Shift also matches with Shift held, so the Shift
 /// variants come first. Copy, cut and paste come as clipboard events.
-const SHORTCUTS: [(Modifiers, Key, Command); 20] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 21] = [
+    (CMD_ALT, Key::V, Command::PasteNew),
     (CMD_SHIFT, Key::S, Command::SaveAs),
     (CMD_SHIFT, Key::Z, Command::Redo),
     (CMD_SHIFT, Key::X, Command::Crop),
@@ -212,7 +227,12 @@ enum After {
     New,
     Open,
     Load(PathBuf),
+    /// The clipboard's image as a new picture.
+    PasteNew(Picture),
 }
+
+/// How many Open Recent keeps.
+const RECENT: usize = 10;
 
 /// How a dialog was answered: its main button, its other one ("Don't Save"), or Cancel.
 #[derive(Clone, Copy, PartialEq)]
@@ -279,6 +299,11 @@ struct App {
     /// Closing is allowed (unsaved changes were dealt with).
     quitting: bool,
     window_title: String,
+    /// The window's size and place, saved on exit.
+    window: mi_kit::window::Window,
+    recent: Recent,
+    /// The next pasted image becomes a new picture (Paste as New Picture asked for it).
+    paste_new: bool,
 }
 
 impl App {
@@ -304,6 +329,10 @@ impl App {
             jpeg_quality: 90,
             quitting: false,
             window_title: String::new(),
+            window: Default::default(),
+            // Not saved anywhere until `main` loads the real one: tests stay off it.
+            recent: Recent::default(),
+            paste_new: false,
         }
     }
 
@@ -345,7 +374,14 @@ impl App {
                 self.jobs.pick(Pick::Open, folder, String::new());
             }
             After::Load(path) => self.jobs.load(path),
+            After::PasteNew(pic) => self.open_doc(pic, None),
         }
+    }
+
+    /// Puts `path` at the top of Open Recent, keeping what other windows added.
+    fn remember(&mut self, path: &std::path::Path) {
+        self.recent.reload();
+        self.recent.add(path);
     }
 
     /// Where file dialogs start: the picture's folder.
@@ -405,10 +441,18 @@ impl App {
         while let Some(done) = self.jobs.try_recv() {
             match done {
                 Done::Loaded { path, result } => match result {
-                    Ok(pic) => self.open_doc(pic, Some(path)),
-                    Err(e) => self
-                        .errors
-                        .push(format!("Couldn't open {}:\n{e}", path.display())),
+                    Ok(pic) => {
+                        self.remember(&path);
+                        self.open_doc(pic, Some(path));
+                    }
+                    Err(e) => {
+                        // E.g. a recent file that was deleted or moved since.
+                        if !path.exists() {
+                            self.recent.remove(&path);
+                        }
+                        self.errors
+                            .push(format!("Couldn't open {}:\n{e}", path.display()));
+                    }
                 },
                 Done::Saved {
                     path,
@@ -416,6 +460,7 @@ impl App {
                     result,
                 } => match result {
                     Ok(()) => {
+                        self.remember(&path);
                         self.doc.path = Some(path);
                         self.doc.history.mark_saved_at(state);
                         if let Some(after) = self.after_save.take() {
@@ -496,6 +541,20 @@ impl App {
                 }
             }
             Command::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Command::PasteNew => {
+                self.paste_new = true;
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+            }
+            Command::OpenRecent(i) => {
+                if let Some(path) = self.recent.paths().get(i).cloned() {
+                    self.guard(After::Load(path));
+                }
+            }
+            Command::ClearRecent => self.recent.clear(),
+            Command::Flip(horizontal) => {
+                let flipped = self.doc.pic.flipped(horizontal);
+                self.doc.replace(flipped);
+            }
             Command::SelectAll => {
                 self.set_tool(Tool::Select);
                 self.doc.select_all();
@@ -583,6 +642,19 @@ impl App {
             ui.menu_button("File", |ui| {
                 item(ui, "New…", "Ctrl+N", Command::New);
                 item(ui, "Open…", "Ctrl+O", Command::Open);
+                ui.menu_button("Open Recent", |ui| {
+                    let paths = self.recent.paths();
+                    if paths.is_empty() {
+                        ui.add_enabled(false, egui::Button::new("No recent files"));
+                    }
+                    for (i, path) in paths.iter().enumerate() {
+                        item(ui, &recent::menu_path(path), "", Command::OpenRecent(i));
+                    }
+                    if !paths.is_empty() {
+                        ui.separator();
+                        item(ui, "Clear Recent", "", Command::ClearRecent);
+                    }
+                });
                 item(ui, "Save", "Ctrl+S", Command::Save);
                 item(ui, "Save As…", "Ctrl+Shift+S", Command::SaveAs);
                 ui.separator();
@@ -595,6 +667,7 @@ impl App {
                 item(ui, "Cut", "Ctrl+X", Command::Cut);
                 item(ui, "Copy", "Ctrl+C", Command::Copy);
                 item(ui, "Paste", "Ctrl+V", Command::Paste);
+                item(ui, "Paste as New Picture", "Ctrl+Alt+V", Command::PasteNew);
                 item(ui, "Erase Selection", "Delete", Command::Delete);
                 ui.separator();
                 item(ui, "Select All", "Ctrl+A", Command::SelectAll);
@@ -614,6 +687,8 @@ impl App {
                 item(ui, "Resize…", "Ctrl+R", Command::Resize);
                 item(ui, "Canvas Size…", "Ctrl+Shift+R", Command::CanvasSize);
                 item(ui, "Rotate…", "", Command::Rotate);
+                item(ui, "Flip Horizontal", "", Command::Flip(true));
+                item(ui, "Flip Vertical", "", Command::Flip(false));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::gear_button(ui).on_hover_text("Settings").clicked() {
@@ -1261,10 +1336,12 @@ impl eframe::App for App {
             wayland.stop();
         }
         self.updates.restart_on_exit(self.doc.path.iter());
+        mi_kit::window::save("mi-painter", &self.window);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ctx.input(|i| self.window.update(i));
         self.finished_jobs();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1319,7 +1396,9 @@ impl eframe::App for App {
                     }
                 }
             });
-            // Clipboard keys come as events.
+            // Clipboard keys come as events; what Paste as New Picture asked for comes the
+            // frame after (as text, or nothing, when there's no image).
+            let paste_new = std::mem::take(&mut self.paste_new);
             let mut pasted = None;
             for event in ctx.input(|i| i.events.clone()) {
                 match event {
@@ -1330,7 +1409,11 @@ impl eframe::App for App {
                 }
             }
             if let Some(image) = pasted {
-                self.paste(Picture::from_color_image(&image));
+                let pic = Picture::from_color_image(&image);
+                match paste_new {
+                    true => self.guard(After::PasteNew(pic)),
+                    false => self.paste(pic),
+                }
             }
             for c in commands {
                 self.run(&ctx, c);
@@ -1529,6 +1612,89 @@ mod tests {
         assert_eq!((app.doc.pic.w, app.doc.pic.h), (10, 30), "90° by default");
         app.doc.undo();
         assert_eq!((app.doc.pic.w, app.doc.pic.h), (30, 10));
+    }
+
+    #[test]
+    fn paste_as_new_picture_takes_the_next_pasted_image_only() {
+        let mut app = app();
+        app.open_doc(Picture::new(10, 10, WHITE), None);
+        let mut f = Frames { time: 0.0 };
+        let image = |w, h| {
+            Event::PasteImage(Arc::new(egui::ColorImage::filled(
+                [w, h],
+                egui::Color32::RED,
+            )))
+        };
+        let ctrl_alt_v = Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL | Modifiers::ALT | Modifiers::COMMAND,
+        };
+        // The key asks for the clipboard; its image comes the frame after.
+        f.run(&mut app, vec![ctrl_alt_v]);
+        f.run(&mut app, vec![image(30, 20)]);
+        assert_eq!((app.doc.pic.w, app.doc.pic.h), (30, 20));
+        assert!(!app.doc.is_dirty() && app.doc.path.is_none());
+
+        // Unsaved changes: asked first.
+        app.doc.replace(Picture::new(5, 5, WHITE));
+        app.run(&app.ctx.clone(), Command::PasteNew);
+        f.run(&mut app, vec![image(8, 8)]);
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::Unsaved(After::PasteNew(_)))
+        ));
+        app.dialog = None;
+
+        // Text on the clipboard: nothing, and the next plain paste goes into the picture.
+        app.run(&app.ctx.clone(), Command::PasteNew);
+        f.run(&mut app, vec![Event::Paste("text".into())]);
+        f.run(&mut app, vec![image(2, 2)]);
+        assert_eq!((app.doc.pic.w, app.doc.pic.h), (5, 5));
+        assert_eq!(app.doc.selection(), Some((0, 0, 2, 2)));
+    }
+
+    #[test]
+    fn opening_and_saving_go_into_open_recent_and_gone_files_drop_out() {
+        let mut app = app();
+        app.recent.set_limit(RECENT);
+        let send = |app: &App, done| app.jobs.sender().send(done).unwrap();
+        let (a, gone) = (
+            PathBuf::from("/pictures/a.png"),
+            PathBuf::from("/no/such/b.png"),
+        );
+        send(
+            &app,
+            Done::Loaded {
+                path: a.clone(),
+                result: Ok(Picture::new(4, 4, WHITE)),
+            },
+        );
+        app.recent.add(&gone);
+        send(
+            &app,
+            Done::Loaded {
+                path: gone.clone(),
+                result: Err("not found".into()),
+            },
+        );
+        app.finished_jobs();
+        assert_eq!(app.recent.paths(), std::slice::from_ref(&a));
+        assert_eq!(app.errors.len(), 1);
+
+        let saved = PathBuf::from("/pictures/c.png");
+        send(
+            &app,
+            Done::Saved {
+                path: saved.clone(),
+                state: 0,
+                result: Ok(()),
+            },
+        );
+        app.finished_jobs();
+        assert_eq!(app.recent.paths(), [saved, a]);
     }
 
     #[test]

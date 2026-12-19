@@ -13,6 +13,17 @@ pub fn settings_path(app: &str) -> Option<PathBuf> {
     Some(config.join(app).join("settings"))
 }
 
+/// `$XDG_STATE_HOME/<app>/<name>`, else `~/.local/state/<app>/<name>`: where XDG puts
+/// history like recent files, the last session and the window's size.
+pub fn state_path(app: &str, name: &str) -> Option<PathBuf> {
+    // The XDG spec says to ignore an empty or relative XDG_STATE_HOME.
+    let state = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(state.join(app).join(name))
+}
+
 /// The saved settings text, or "" when missing/unreadable.
 pub fn load_settings(app: &str) -> String {
     settings_path(app)

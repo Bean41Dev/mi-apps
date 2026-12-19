@@ -1,12 +1,14 @@
 //! The last files opened or saved, for File > Open Recent. Kept in
-//! `$XDG_STATE_HOME/mi-noter/recent` (normally `~/.local/state`), where XDG puts history, one
+//! `$XDG_STATE_HOME/<app>/recent` (normally `~/.local/state`), where XDG puts history, one
 //! path per line.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::{env, fs, thread};
+use std::{fs, thread};
+
+use crate::config::state_path;
 
 /// The most the list can be set to keep (Settings > Recent files).
 pub const MAX: usize = 50;
@@ -23,8 +25,9 @@ pub struct Recent {
 }
 
 impl Recent {
-    pub fn load(limit: usize) -> Self {
-        let file = state_path("recent");
+    /// `app`'s list, keeping at most `limit`.
+    pub fn load(app: &str, limit: usize) -> Self {
+        let file = state_path(app, "recent");
         let mut paths = file
             .as_deref()
             .and_then(|f| fs::read(f).ok())
@@ -45,6 +48,15 @@ impl Recent {
         if self.paths.len() > limit {
             self.paths.truncate(limit);
             self.save();
+        }
+    }
+
+    /// Reads the saved list again, for apps with a window per process: what the others
+    /// added since isn't lost by this one's next save.
+    pub fn reload(&mut self) {
+        if let Some(bytes) = self.file.as_deref().and_then(|f| fs::read(f).ok()) {
+            self.paths = parse(&bytes);
+            self.paths.truncate(self.limit);
         }
     }
 
@@ -94,20 +106,18 @@ impl Recent {
             if let Some(dir) = file.parent() {
                 let _ = fs::create_dir_all(dir);
             }
-            let _ = mi_kit::fs::write_atomic(&file, &bytes);
+            let _ = crate::fs::write_atomic(&file, &bytes);
         });
     }
 }
 
-/// `$XDG_STATE_HOME/mi-noter/<name>`, else `~/.local/state/mi-noter/<name>`: where XDG puts
-/// history like the recent files and the last session.
-pub fn state_path(name: &str) -> Option<PathBuf> {
-    // The XDG spec says to ignore an empty or relative XDG_STATE_HOME.
-    let state = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(state.join("mi-noter").join(name))
+/// `path` for a menu, with the home folder as `~`.
+pub fn menu_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 /// Paths as raw bytes, so names that aren't UTF-8 survive. Only absolute paths, newest first.

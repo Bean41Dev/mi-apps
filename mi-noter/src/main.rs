@@ -6,7 +6,6 @@ mod find;
 mod highlight;
 mod instance;
 mod plot;
-mod recent;
 mod search;
 mod session;
 mod settings;
@@ -19,6 +18,7 @@ use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use mi_kit::launch::run_in_background;
+use mi_kit::recent;
 use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
 use mi_kit::wayland;
@@ -45,18 +45,14 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let listener = socket.and_then(|s| instance::bind(&s).map(|l| (l, s)));
-    let window = session::load_window();
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("mi-noter")
-        .with_app_id("mi-noter")
-        .with_inner_size(window.size.unwrap_or([1000.0, 680.0]))
-        .with_min_inner_size([480.0, 320.0])
-        .with_maximized(window.maximized);
-    // shortcut: an X11 position is used as saved, so a window last on a monitor that's gone
-    // opens off screen; check it against the monitors if that turns up.
-    if let Some(pos) = window.pos {
-        viewport = viewport.with_position(pos);
-    }
+    let window = mi_kit::window::load("mi-noter");
+    let viewport = window.viewport(
+        egui::ViewportBuilder::default()
+            .with_title("mi-noter")
+            .with_app_id("mi-noter")
+            .with_min_inner_size([480.0, 320.0]),
+        [1000.0, 680.0],
+    );
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -78,7 +74,7 @@ fn main() -> eframe::Result {
             if settings.check_updates {
                 updates.check(&cc.egui_ctx);
             }
-            let recent = recent::Recent::load(settings.recent_files);
+            let recent = recent::Recent::load("mi-noter", settings.recent_files);
             let mut app = App::new(
                 cc.egui_ctx.clone(),
                 settings,
@@ -293,15 +289,6 @@ fn apply_backup(doc: &mut Doc, backup: &session::Backup) -> std::io::Result<()> 
 /// One editor widget id for all tabs, so the keyboard focus stays on it when switching tabs.
 fn editor_id() -> egui::Id {
     egui::Id::unique("editor")
-}
-
-/// A path for a menu: the home folder shortened to `~`.
-fn menu_path(path: &std::path::Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
 }
 
 /// The empty space behind the tabs.
@@ -540,7 +527,7 @@ struct App {
     instance: Option<instance::Server>,
     window_title: String,
     /// The window's size and place, saved on exit.
-    window: session::Window,
+    window: mi_kit::window::Window,
     /// The Plot Data dialog.
     plot_dialog: Option<plot::Dialog>,
     /// Plot tabs made so far, for their names.
@@ -606,7 +593,7 @@ impl App {
             wayland: None,
             instance: None,
             window_title: String::new(),
-            window: session::Window::default(),
+            window: mi_kit::window::Window::default(),
             plot_dialog: None,
             plots: 0,
             comparing: None,
@@ -1476,7 +1463,7 @@ impl App {
                         ui.add_enabled(false, egui::Button::new("No recent files"));
                     }
                     for (i, path) in paths.iter().enumerate() {
-                        item(ui, &menu_path(path), "", Command::OpenRecent(i));
+                        item(ui, &recent::menu_path(path), "", Command::OpenRecent(i));
                     }
                     if !paths.is_empty() {
                         ui.separator();
@@ -1972,7 +1959,7 @@ impl eframe::App for App {
                 })
                 .recv();
         }
-        session::save_window(&self.window);
+        mi_kit::window::save("mi-noter", &self.window);
         self.updates.restart_on_exit(&self.reopen);
     }
 

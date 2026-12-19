@@ -18,15 +18,16 @@ a maze of menus.
   else. Shift+drag adds to the selection, Alt+drag takes away from it. Painting stays
   inside the selection.
 - **Clipboard**: paste screenshots and images copied from other apps; they float where you
-  can see them, ready to drag into place. Copy puts the selection (or the whole picture) on
-  the clipboard.
+  can see them, ready to drag into place, or become a new picture (Ctrl+Alt+V). Copy puts
+  the selection (or the whole picture) on the clipboard.
 - **Undo and redo** for everything, a whole stroke at a time.
 - **Zoom** with Ctrl+wheel around the pointer, Ctrl+plus/minus, actual size (Ctrl+0) and fit
   to window (Ctrl+B); a pixel grid for close-up work. The wheel and the middle button pan.
 - **Image**: resize (with smooth scaling), canvas size (with where the picture goes), rotate
-  (45° steps or any angle, with a preview), crop to selection.
-- **Files**: open and save PNG, JPEG (with a quality choice) and BMP; drop files on the
-  window to open them. Asks before unsaved changes are lost.
+  (45° steps or any angle, with a preview), flip, crop to selection.
+- **Files**: open and save PNG, JPEG (with a quality choice) and BMP; Open Recent; drop
+  files on the window to open them. Asks before unsaved changes are lost. The window
+  remembers its size.
 - **Settings**: light, dark or system theme.
 
 ## Install

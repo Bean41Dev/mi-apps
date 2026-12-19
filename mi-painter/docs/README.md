@@ -15,6 +15,12 @@ complicated.
   (Ctrl+Shift+S). Opening several files, from the dialog, the command line or a drop, opens
   the first here and the others in new windows. New, Open, dropping a file and closing the
   window ask Save / Don't Save / Cancel when there are unsaved changes (● in the title).
+  - Open Recent (File menu): the last 10 files opened or saved, newest first, home folder
+    as `~`, and Clear Recent. A file that's gone since leaves the list when opened. Kept in
+    `$XDG_STATE_HOME/mi-painter/recent` (`mi_kit::recent`); each window reads it again
+    before adding, so windows don't drop each other's files.
+  - The window opens at the size and place it had when the last one closed, maximized if it
+    was (`mi_kit::window`, `$XDG_STATE_HOME/mi-painter/window`; the place only on X11).
   - Started from a terminal, a release build frees the terminal at once
     (`mi_kit::launch`). Files dropped on the window open like Open: egui's `dropped_files`
     on X11, `mi_kit::wayland` on Wayland.
@@ -60,7 +66,9 @@ complicated.
   one; Delete erases the selection. Ctrl+V (or Edit > Paste) pastes an image: it floats at the
   top left of the view, selected, with the Select tool on, to drag into place. An image
   bigger than the picture asks first: make the canvas bigger (the new space in the secondary
-  colour, the image at the top left) or keep the size.
+  colour, the image at the top left) or keep the size. Paste as New Picture (Ctrl+Alt+V)
+  makes the clipboard's image the picture, untitled (asking about unsaved changes first):
+  it asks egui for the clipboard and takes the image that comes the next frame.
 - **View**: zoom 5 %–6400 %, Ctrl+wheel around the pointer, Ctrl+plus/minus in steps, Ctrl+0
   actual size, Ctrl+B fit to window; a newly opened picture fits the window but isn't made
   bigger. The wheel scrolls (Shift+wheel sideways), the middle button drags the view.
@@ -75,7 +83,8 @@ complicated.
   transparent), Rotate (clockwise: 45° steps as buttons, or any whole degree 0–359, with a
   preview turned from a 160-pixel copy and the new size). Quarter turns move pixels
   exactly; other angles grow the canvas to fit, with transparent corners, sampled
-  bilinearly on premultiplied alpha. One undo step.
+  bilinearly on premultiplied alpha. One undo step. Flip Horizontal and Flip Vertical
+  mirror the whole picture.
 - **Status bar**: the pixel under the pointer, the selection's size, the picture's size and
   the zoom.
 - **Settings** (gear): theme and the update check; the version label and in-app updates
@@ -144,8 +153,10 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 
 ## Known limitations
 
-- One layer; no flip, no rotating a selection, no text, no adjustments or effects yet (see
-  TODO.md).
+- One layer; no rotating or flipping a selection, no text, no adjustments or effects yet
+  (see TODO.md).
+- On X11 every new window opens where the last one closed, so windows opened together lie
+  exactly on top of each other.
 - Rotating a big picture by an angle that isn't a quarter turn takes a moment, on the UI
   thread.
 - Selections are drawn as rectangles; other shapes come from adding, taking away and

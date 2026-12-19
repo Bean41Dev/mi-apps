@@ -286,6 +286,23 @@ impl Picture {
         }
     }
 
+    /// Mirrored left to right, or top to bottom.
+    pub fn flipped(&self, horizontal: bool) -> Picture {
+        let mut out = self.clone();
+        if horizontal {
+            out.px.chunks_exact_mut(self.w).for_each(<[Rgba]>::reverse);
+        } else {
+            for (row, src) in out
+                .px
+                .chunks_exact_mut(self.w)
+                .zip(self.px.chunks_exact(self.w).rev())
+            {
+                row.copy_from_slice(src);
+            }
+        }
+        out
+    }
+
     /// Whether any pixel isn't fully opaque (saving as JPEG puts those on white).
     pub fn has_transparency(&self) -> bool {
         self.px.iter().any(|p| p[3] < 255)
@@ -395,6 +412,10 @@ mod tests {
         assert_eq!(rotated_size(10, 4, 90), (4, 10));
         let turned = Picture::new(10, 10, red).rotated(45);
         assert_eq!((turned.w, turned.h), (15, 15));
+        let mirrored = p.flipped(true);
+        assert_eq!((mirrored.get(2, 0), mirrored.get(0, 0)), (red, WHITE));
+        assert_eq!(p.flipped(false).get(0, 1), red);
+        assert_eq!(p.flipped(false).flipped(false), p);
         assert_eq!(turned.get(7, 7), red, "the middle stays");
         assert_eq!(turned.get(0, 0), CLEAR, "the new corners are transparent");
         // Along the edges: partly covered, never a dark fringe.

@@ -15,7 +15,11 @@ checks and known limitations.
   - `theme`: System / Light / Dark choice; `follow_system` tracks the desktop via the XDG portal;
     `small_corners` (both apps call it at start) undoes egui 0.38's rounder widgets, and
     `solid_scroll_bars` keeps scroll bars at full size instead of egui's floating ones.
-  - `config`: `~/.config/<app>/settings` path, load, save, and `key=value` parsing.
+  - `config`: `~/.config/<app>/settings` path, load, save, and `key=value` parsing;
+    `state_path` for `~/.local/state/<app>/…`.
+  - `recent`: the Open Recent list (`~/.local/state/<app>/recent`) and `menu_path`.
+  - `window`: the window's size, place and maximized state, saved on exit and given to the
+    window at the next start.
   - `fs`: `write_atomic`, a crash-safe file save that keeps symlinks, hard links and modes.
   - `portal`: file dialogs through the XDG desktop portal (Open with file-type filters,
     Save, pick a folder), from a background thread.

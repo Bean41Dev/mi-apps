@@ -9,6 +9,6 @@ User-visible changes to mi-painter. Versions are tagged `mi-painter-v<version>`.
 - The first version: pencil, brush, eraser, line, rectangle, ellipse, fill and colour picker
   tools; selections (rectangles, added together, taken away, inverted) to move, copy, cut,
   paste, erase and crop; primary and secondary colours with a palette and hex codes; undo
-  and redo; zoom and pan with a pixel grid; resize, canvas size and rotate (any angle);
-  open and save PNG, JPEG and BMP; paste screenshots from the clipboard; drop files to open
-  them.
+  and redo; zoom and pan with a pixel grid; resize, canvas size, rotate (any angle) and
+  flip; open and save PNG, JPEG and BMP, with Open Recent; paste screenshots from the
+  clipboard, also as a new picture; drop files to open them; the window remembers its size.

@@ -258,9 +258,8 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
 | `instance.rs` | One window: the socket, handing files to the running mi-noter, and taking them there |
 | `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (encodings, BOMs, CRLF) |
-| `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
-| `session.rs` | `Session`: the tabs open at quit (files and backups of unsaved text) and the active one, read at start and written on exit; the window's size (`Window`) |
+| `session.rs` | `Session`: the tabs open at quit (files and backups of unsaved text) and the active one, read at start and written on exit. Open Recent and the window's size are `mi_kit::recent` and `mi_kit::window` |
 | `compare.rs` | Compare: the line diff (with [`similar`](https://docs.rs/similar)) into each side's marks and empty rows (`editor::Diff`), the compare tab (`CompareTab`) and its two panes scrolling together |
 | `plot.rs` | Plot Data: JSON / JSON lines / CSV into `Table`s with column kinds, ISO times, the dialog (`Dialog` → `Chart`), plot tabs (`PlotTab`, drawn with [`egui_plot`](https://docs.rs/egui_plot)) and the time axis grid |
 | `settings.rs` | `Settings`: load, parse, save |

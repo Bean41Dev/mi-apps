@@ -17,6 +17,11 @@ checks and known limitations.
     `solid_scroll_bars` keeps scroll bars at full size instead of egui's floating ones.
   - `config`: `~/.config/<app>/settings` path, load, save, and `key=value` parsing.
   - `fs`: `write_atomic`, a crash-safe file save that keeps symlinks, hard links and modes.
+  - `portal`: file dialogs through the XDG desktop portal (Open with file-type filters,
+    Save, pick a folder), from a background thread.
+  - `wayland`: what winit doesn't do on Wayland: files dropped on the window, and coming to
+    the front with an activation token.
+  - `launch`: `run_in_background`, so a start from a terminal frees the terminal at once.
   - `widgets`: the gear button and the Settings modal frame.
   - `update`: check for a newer release, the version label and Updates window, and
     installing an update over the running binary (then restarting on exit).

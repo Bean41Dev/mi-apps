@@ -32,8 +32,6 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
 };
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
-use crate::files::Done;
-
 const URI_LIST: &str = "text/uri-list";
 /// How long the thread waits at a time before looking at the stop flag.
 const TICK: Duration = Duration::from_millis(100);
@@ -62,8 +60,13 @@ impl Wayland {
     }
 }
 
-/// Starts the thread when the window is on Wayland; dropped files come as `Done::Open`.
-pub fn start(cc: &eframe::CreationContext, out: Sender<Done>) -> Option<Wayland> {
+/// Starts the thread when the window is on Wayland; dropped files go to `on_drop` (on the
+/// thread; the window repaints after). `app` names the app in messages and to the desktop.
+pub fn start(
+    cc: &eframe::CreationContext,
+    app: &'static str,
+    on_drop: impl Fn(Vec<PathBuf>) + Send + 'static,
+) -> Option<Wayland> {
     let RawDisplayHandle::Wayland(display) = cc.display_handle().ok()?.as_raw() else {
         return None;
     };
@@ -87,12 +90,13 @@ pub fn start(cc: &eframe::CreationContext, out: Sender<Done>) -> Option<Wayland>
         stop: Arc::clone(&stop),
         with_files: HashSet::new(),
         entered: None,
-        out,
+        on_drop: Box::new(on_drop),
+        app,
         ctx: cc.egui_ctx.clone(),
     };
     let thread = std::thread::spawn(move || {
         if let Err(e) = state.run() {
-            eprintln!("mi-noter: dropping files and coming to the front won't work: {e}");
+            eprintln!("{app}: dropping files and coming to the front won't work: {e}");
         }
     });
     Some(Wayland {
@@ -115,7 +119,8 @@ struct State {
     with_files: HashSet<ObjectId>,
     /// What's being dragged over the window.
     entered: Option<WlDataOffer>,
-    out: Sender<Done>,
+    on_drop: Box<dyn Fn(Vec<PathBuf>) + Send>,
+    app: &'static str,
     ctx: egui::Context,
 }
 
@@ -157,7 +162,7 @@ impl State {
             None => {
                 let request = activation.get_activation_token(qh, ());
                 request.set_surface(&self.surface);
-                request.set_app_id("mi-noter".into());
+                request.set_app_id(self.app.into());
                 request.commit();
             }
         }
@@ -168,11 +173,12 @@ impl State {
             match self.read(&offer) {
                 Ok(text) => {
                     let paths = uri_list_paths(&text);
-                    if !paths.is_empty() && self.out.send(Done::Open(paths)).is_ok() {
+                    if !paths.is_empty() {
+                        (self.on_drop)(paths);
                         self.ctx.request_repaint();
                     }
                 }
-                Err(e) => eprintln!("mi-noter: couldn't read the dropped files: {e}"),
+                Err(e) => eprintln!("{}: couldn't read the dropped files: {e}", self.app),
             }
             if offer.version() >= 3 {
                 offer.finish();

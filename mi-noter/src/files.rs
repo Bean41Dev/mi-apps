@@ -14,7 +14,7 @@ use eframe::egui;
 use ropey::Rope;
 
 use crate::doc::{Encoding, LineEnding, Loaded};
-use crate::portal;
+use mi_kit::portal;
 
 /// What a file dialog was opened for.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -197,7 +197,7 @@ impl Jobs {
         self.spawn(move || {
             let folder = folder.as_deref();
             let result = match pick {
-                Pick::Open => portal::open_files("Open", folder),
+                Pick::Open => portal::open_files("Open", folder, &[]),
                 Pick::SaveAs(_) => {
                     portal::save_file("Save As", folder, &name).map(|path| path.map(|p| vec![p]))
                 }

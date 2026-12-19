@@ -25,8 +25,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   - The first file opened replaces the empty "Untitled" tab; opening a file that's already
     open switches to its tab.
   - Files dropped anywhere on the window open like File → Open. winit 0.30 only reports
-    drops on X11 (egui's `dropped_files`); on Wayland `wayland.rs` listens on the window's own
-    Wayland connection with a thread of its own (like egui's clipboard), accepts
+    drops on X11 (egui's `dropped_files`); on Wayland `mi_kit::wayland` listens on the
+    window's own Wayland connection with a thread of its own (like egui's clipboard), accepts
     `text/uri-list` and opens the local files in it. That thread waits at most 100 ms at a
     time and is stopped in `on_exit`, before the window and its connection go away; a drag
     source that never sends its list is given up on after 5 s.
@@ -176,8 +176,8 @@ same stack and conventions as mi-tasker. It's inspired by Notepad++, not a clone
   A socket left behind by a crash is replaced. On quit the socket is removed first, so the
   restart after an update doesn't hand its files to the quitting window.
   - Coming to the front: on X11 egui's Focus command. On Wayland winit's `focus_window` does
-    nothing, so `wayland.rs` activates the window through xdg-activation with the token the
-    launch had in `$XDG_ACTIVATION_TOKEN` (set by file managers, launchers, KRunner). Without
+    nothing, so `mi_kit::wayland` activates the window through xdg-activation with the token
+    the launch had in `$XDG_ACTIVATION_TOKEN` (set by file managers, launchers, KRunner). Without
     one it asks for a token itself, which KWin refuses (the requester isn't the active
     window), so the window is only highlighted in the task bar.
 - **Last session**: the tabs open when mi-noter quits (tab order and the active tab) open
@@ -252,20 +252,21 @@ shows up under "Open with" for text files. Publishing a release is covered in
 | File | Role |
 |---|---|
 | `main.rs` | App shell: tabs, menus, shortcuts (`SHORTCUTS` → `Command` → `App::run`), status bar, the close/quit queue and its "Save changes?" prompt, keeping and restoring unsaved tabs (`back_up`, `apply_backup`), Go to line, path box, settings modal |
-| `wayland.rs` | What winit doesn't do on Wayland, on a thread with the window's connection (`Wayland`): dropped files (`text/uri-list`) and coming to the front (xdg-activation) |
 | `doc.rs` | `Doc`: rope, path, line ending, encoding, read-only reason, selection, undo/redo groups and the saved state |
 | `editor.rs` | The editor widget: drawing visible lines, hit testing, keyboard/mouse/clipboard/IME input, indenting, word movement |
 | `find.rs` | `Query` → regex, `find_all` on a worker thread, the find bar, replace one/all, `step` to the next/previous match |
 | `highlight.rs` | `Highlight`: picking the grammar, the checkpoint worker, colouring visible lines, the per-line colour cache |
 | `instance.rs` | One window: the socket, handing files to the running mi-noter, and taking them there |
 | `files.rs` | Background jobs (load, reload, save, file dialogs) reporting through a channel; the watcher for files changed on disk (`Stamp`); `decode`/`encode` (encodings, BOMs, CRLF) |
-| `portal.rs` | XDG desktop portal FileChooser over zbus (OpenFile, SaveFile), `file://` URI decoding |
 | `recent.rs` | `Recent`: the Open Recent list, its file, background saves that never let an older list win |
 | `search.rs` | Find in Files: the folder walker and search workers (`Search`), matching lines in editor columns (`find_lines`), file globs, the panel and its results list (`FindInFiles`) |
 | `session.rs` | `Session`: the tabs open at quit (files and backups of unsaved text) and the active one, read at start and written on exit; the window's size (`Window`) |
 | `compare.rs` | Compare: the line diff (with [`similar`](https://docs.rs/similar)) into each side's marks and empty rows (`editor::Diff`), the compare tab (`CompareTab`) and its two panes scrolling together |
 | `plot.rs` | Plot Data: JSON / JSON lines / CSV into `Table`s with column kinds, ISO times, the dialog (`Dialog` → `Chart`), plot tabs (`PlotTab`, drawn with [`egui_plot`](https://docs.rs/egui_plot)) and the time axis grid |
 | `settings.rs` | `Settings`: load, parse, save |
+
+From mi-kit: `portal` (the file dialogs), `wayland` (dropped files and coming to the front
+on Wayland), `launch` (starting again in the background from a terminal).
 
 Shared with mi-tasker through `mi-kit`: the theme and its portal watcher, the settings file,
 `write_atomic`, the gear button and settings modal, the update check and version label.

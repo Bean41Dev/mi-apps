@@ -12,10 +12,26 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 
+/// A choice of file types in the Open dialog: its name and the MIME types it shows, e.g.
+/// `("Images", &["image/png", "image/jpeg"])`.
+pub type Filter<'a> = (&'a str, &'a [&'a str]);
+
 /// Blocks until the user answers: call it from a background thread. Ok(None) = cancelled.
-/// Err = no usable portal (caller falls back to its own path box).
-pub fn open_files(title: &str, folder: Option<&Path>) -> zbus::Result<Option<Vec<PathBuf>>> {
-    let options = HashMap::from([("multiple", true.into())]);
+/// Err = no usable portal (caller falls back to its own path box). `filters`: none shows all
+/// files; the first is chosen at first.
+pub fn open_files(
+    title: &str,
+    folder: Option<&Path>,
+    filters: &[Filter],
+) -> zbus::Result<Option<Vec<PathBuf>>> {
+    let mut options = HashMap::from([("multiple", true.into())]);
+    if !filters.is_empty() {
+        // a(sa(us)): a name, then (1 = MIME type, the type) pairs.
+        let filters: Vec<(&str, Vec<(u32, &str)>)> = (filters.iter())
+            .map(|(name, types)| (*name, types.iter().map(|t| (1, *t)).collect()))
+            .collect();
+        options.insert("filters", filters.into());
+    }
     choose("OpenFile", title, folder, options)
 }
 
@@ -44,7 +60,7 @@ fn choose(
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let conn = Connection::session()?;
     let token = format!(
-        "mi_noter_{}_{}",
+        "mi_{}_{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
@@ -168,8 +184,8 @@ mod tests {
     #[test]
     fn request_path_uses_sender_without_colon_and_dots() {
         assert_eq!(
-            request_path(":1.42", "mi_noter_7_0"),
-            "/org/freedesktop/portal/desktop/request/1_42/mi_noter_7_0"
+            request_path(":1.42", "mi_7_0"),
+            "/org/freedesktop/portal/desktop/request/1_42/mi_7_0"
         );
     }
 }

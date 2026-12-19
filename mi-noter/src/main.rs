@@ -6,12 +6,10 @@ mod find;
 mod highlight;
 mod instance;
 mod plot;
-mod portal;
 mod recent;
 mod search;
 mod session;
 mod settings;
-mod wayland;
 
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
@@ -20,8 +18,10 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use mi_kit::launch::run_in_background;
 use mi_kit::theme::{self, ThemeChoice};
 use mi_kit::update::Updates;
+use mi_kit::wayland;
 use mi_kit::widgets::{self, icon};
 
 use doc::{Doc, EditKind, Encoding, LineEnding, Selection};
@@ -89,42 +89,16 @@ fn main() -> eframe::Result {
             );
             app.window = window;
             app.keep_paths = session::keep_paths();
-            app.wayland = wayland::start(cc, app.jobs.sender());
+            let sender = app.jobs.sender();
+            app.wayland = wayland::start(cc, "mi-noter", move |paths| {
+                let _ = sender.send(Done::Open(paths));
+            });
             app.instance = listener.map(|(listener, socket)| {
                 instance::serve(listener, socket, app.jobs.sender(), cc.egui_ctx.clone())
             });
             Ok(Box::new(app))
         }),
     )
-}
-
-/// Started from a terminal: starts again in the background, detached from the terminal, so
-/// the terminal is free at once. True when that worked and this process should end. Debug
-/// builds stay in the foreground, with their output in the terminal.
-fn run_in_background() -> bool {
-    use std::io::IsTerminal;
-    use std::os::unix::process::CommandExt;
-    if cfg!(debug_assertions) || !std::io::stdin().is_terminal() {
-        return false;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let mut command = std::process::Command::new(exe);
-    command
-        .args(std::env::args_os().skip(1))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Safety: setsid is async-signal-safe. A session of its own: closing the terminal
-    // doesn't take mi-noter with it.
-    unsafe {
-        command.pre_exec(|| {
-            rustix::process::setsid()?;
-            Ok(())
-        });
-    }
-    command.spawn().is_ok()
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -1965,7 +1965,10 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
+ "raw-window-handle",
  "rustix 1.1.6",
+ "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 
@@ -1978,15 +1981,11 @@ dependencies = [
  "egui_plot",
  "mi-kit",
  "png",
- "raw-window-handle",
  "regex",
  "ropey",
- "rustix 1.1.6",
  "serde_json",
  "similar",
  "syntect",
- "wayland-client",
- "wayland-protocols",
  "zbus",
 ]
 

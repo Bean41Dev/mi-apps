@@ -10,5 +10,8 @@ repository.workspace = true
 [dependencies]
 eframe.workspace = true
 egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
-rustix = { workspace = true, features = ["process"] }
+raw-window-handle = "0.6"
+rustix = { workspace = true, features = ["event", "process"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus.workspace = true

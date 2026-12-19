@@ -23,10 +23,6 @@ syntect = { version = "5.3", default-features = false, features = ["default-synt
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 # Files dropped on the window and coming to the front on Wayland, which winit 0.30 doesn't do;
 # all in the tree already through winit.
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-raw-window-handle = "0.6"
-rustix = { workspace = true, features = ["event", "process"] }
 egui_plot = "0.39"
 csv = "1"
 png = "0.18"

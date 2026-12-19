@@ -1,6 +1,6 @@
 [package]
 name = "mi-noter"
-version = "0.14.0"
+version = "0.15.0"
 description = "A fast, native text editor for Linux"
 readme = "README.md"
 keywords = ["text-editor", "editor", "linux", "egui"]

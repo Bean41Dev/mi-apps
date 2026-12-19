@@ -4,6 +4,8 @@ User-visible changes to mi-noter. Versions are tagged `mi-noter-v<version>`.
 
 ## Unreleased
 
+## 0.15.0 (2026-12-19)
+
 ### Added
 
 - Compare (Tools > Compare With… or the columns button): click another tab to see both side

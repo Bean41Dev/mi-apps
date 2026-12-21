@@ -9,6 +9,11 @@ User-visible changes to mi-painter. Versions are tagged `mi-painter-v<version>`.
 - The mouse wheel over a number field (brush size, fill tolerance, rotate angle, JPEG
   quality, picture and canvas size) turns it up or down, one step per notch.
 
+### Changed
+
+- The pointer over the picture is a plain cross; only the brush and eraser show a circle,
+  their size.
+
 ## 0.1.0 (2026-12-19)
 
 ### Added

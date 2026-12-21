@@ -50,8 +50,8 @@ pub struct Overlay<'a> {
 /// The selection handle's radius on screen, in points.
 pub const HANDLE: f32 = 6.0;
 
-/// The pointer over the picture: a 1-point circle with a cross inside reaching it, centred on
-/// a screen pixel so the lines stay sharp. A faint light halo keeps it visible on dark parts.
+/// The pointer over the picture: a 1-point cross, centred on a screen pixel so the lines stay
+/// sharp. A faint light halo keeps it visible on dark parts.
 fn crosshair(painter: &egui::Painter, at: Pos2) {
     // 15 points across: an odd size, so the centre is one pixel.
     const R: f32 = 7.0;
@@ -61,7 +61,6 @@ fn crosshair(painter: &egui::Painter, at: Pos2) {
     );
     let halo = Stroke::new(3.0, Color32::from_white_alpha(110));
     for stroke in [halo, Stroke::new(1.0, Color32::BLACK)] {
-        painter.circle_stroke(c, R, stroke);
         painter.line_segment([c - vec2(R, 0.0), c + vec2(R, 0.0)], stroke);
         painter.line_segment([c - vec2(0.0, R), c + vec2(0.0, R)], stroke);
     }

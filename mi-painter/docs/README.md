@@ -82,10 +82,10 @@ complicated.
   actual size, Ctrl+B fit to window; a newly opened picture fits the window but isn't made
   bigger. The wheel scrolls (Shift+wheel sideways), the middle button drags the view.
   Pixels stay sharp when zoomed in; View > Pixel Grid shows them from 800 % up.
-  Transparency shows as a checkerboard. Over the picture the pointer is a 1-point circle
-  (radius 7) with a cross inside reaching it, centred on a screen pixel so the lines are
-  sharp, with a faint light halo for dark parts; the brush and eraser add a circle of their
-  size; over a selection with the Select tool it's the Move pointer.
+  Transparency shows as a checkerboard. Over the picture the pointer is a 1-point cross
+  (15 points across), centred on a screen pixel so the lines are sharp, with a faint light
+  halo for dark parts; the brush and eraser add a circle of their size; over a selection
+  with the Select tool it's the Move pointer.
 - **Image**: Crop to Selection (Ctrl+Shift+X), Resize (Ctrl+R; keeps proportions unless
   told not to, scaled with Catmull-Rom on premultiplied alpha so transparent edges stay
   clean), Canvas Size (Ctrl+Shift+R; where the picture goes in a 3×3 grid, new space

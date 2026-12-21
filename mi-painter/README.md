@@ -13,6 +13,7 @@ a maze of menus.
   takes hex codes too; X swaps them. Half-transparent colours work everywhere.
 - **Shapes** as an outline, filled, or both (outline and fill in your two colours), with
   smooth or hard edges. Shift draws squares, circles and lines at 15° steps.
+- **Number fields** (sizes, tolerance, angle, quality) go up and down with the mouse wheel.
 - **Selections**: drag to select, then drag the selection to move it (with Ctrl to move a
   copy), cut, copy, paste, erase or crop to it, or invert it (Ctrl+I) to select everything
   else. Shift+drag adds to the selection, Alt+drag takes away from it. The handle in the

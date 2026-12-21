@@ -52,10 +52,11 @@ complicated.
     unselected pixels as walls.
   - Pencil: one pixel, exactly the colour (no blending), with Bresenham lines between
     pointer samples.
-  - Brush and eraser: round, sized (1–500 px, [ and ] change it), smooth or hard edges. A
-    stroke keeps how much it has covered each pixel and only raises that, so overlaps and
-    slow drags don't build up darker; half-transparent colours stay even. The eraser makes
-    pixels transparent.
+  - Brush and eraser: round, sized (1–500 px, [ and ] or the wheel over the field change
+    it), smooth or hard edges. A stroke keeps how much it has covered each pixel and only
+    raises that, so overlaps and slow drags don't build up darker; half-transparent colours
+    stay even. The eraser makes pixels transparent. Every number field steps by one per
+    wheel notch (`wheel` in `main.rs`; touchpads add up to whole lines).
   - Line, rectangle, ellipse: drawn again from the original pixels while dragging. Line has
     round ends; rectangles and ellipses cover the pixels from the press to the pointer and
     are outline, filled, or both (outline in the button's colour, inside in the other one).

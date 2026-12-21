@@ -758,13 +758,14 @@ impl App {
         );
         if sized {
             ui.label("Size");
-            ui.add(
+            let field = ui.add(
                 egui::DragValue::new(&mut o.size)
                     .range(1.0..=500.0)
                     .speed(0.2)
                     .suffix(" px"),
-            )
-            .on_hover_text("Smaller and bigger: [ and ]");
+            );
+            wheel(ui, field, &mut o.size, 1.0..=500.0)
+                .on_hover_text("Smaller and bigger: [ and ], or the mouse wheel");
             ui.checkbox(&mut o.smooth, "Smooth edges");
         }
         match self.tool {
@@ -793,7 +794,8 @@ impl App {
             }
             Tool::Fill => {
                 ui.label("Tolerance");
-                ui.add(egui::Slider::new(&mut o.tolerance, 0..=100).suffix(" %"));
+                let field = ui.add(egui::Slider::new(&mut o.tolerance, 0..=100).suffix(" %"));
+                wheel(ui, field, &mut o.tolerance, 0..=100);
             }
             Tool::Pencil => {
                 ui.weak("One pixel in exactly the colour");
@@ -1069,7 +1071,8 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Angle");
-                        ui.add(egui::DragValue::new(angle).range(0..=359).suffix("°"));
+                        let field = ui.add(egui::DragValue::new(angle).range(0..=359).suffix("°"));
+                        wheel(ui, field, angle, 0..=359);
                     });
                     if preview.as_ref().is_none_or(|(a, _)| a != angle) {
                         let turned = thumb.rotated(*angle);
@@ -1096,7 +1099,9 @@ impl App {
                         "Save {} as JPEG",
                         path.file_name().unwrap_or_default().to_string_lossy()
                     ));
-                    ui.add(egui::Slider::new(&mut self.jpeg_quality, 1..=100).text("Quality"));
+                    let field =
+                        ui.add(egui::Slider::new(&mut self.jpeg_quality, 1..=100).text("Quality"));
+                    wheel(ui, field, &mut self.jpeg_quality, 1..=100);
                     if self.doc.pic.has_transparency() {
                         ui.weak("JPEG has no transparency: transparent parts become white.");
                     }
@@ -1291,6 +1296,52 @@ fn preview_box(ui: &mut egui::Ui, tex: &egui::TextureHandle) {
     painter.image(tex.id(), shown, uv, egui::Color32::WHITE);
 }
 
+/// Lets the mouse wheel over a number field step `value` by one within `range`: up for more.
+/// A touchpad steps once per line's worth of scrolling.
+fn wheel<T: egui::emath::Numeric>(
+    ui: &egui::Ui,
+    mut field: egui::Response,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+) -> egui::Response {
+    if !field.hovered() {
+        return field;
+    }
+    let speed = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    let lines: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                    egui::MouseWheelUnit::Line => delta.y,
+                    egui::MouseWheelUnit::Point => delta.y / speed,
+                    egui::MouseWheelUnit::Page => delta.y * 10.0,
+                },
+                _ => 0.0,
+            })
+            .sum()
+    });
+    if lines == 0.0 {
+        return field;
+    }
+    // Touchpads send fractions of a line: keep the rest for the next event.
+    let id = field.id.with("wheel");
+    let steps = ui.data_mut(|d| {
+        let rest = d.get_temp_mut_or(id, 0.0_f32);
+        *rest += lines;
+        let whole = rest.trunc();
+        *rest -= whole;
+        whole
+    });
+    let new =
+        (value.to_f64() + f64::from(steps)).clamp(range.start().to_f64(), range.end().to_f64());
+    if steps != 0.0 && new != value.to_f64() {
+        *value = T::from_f64(new);
+        field.mark_changed();
+    }
+    field
+}
+
 /// Width and height fields; `ratio` keeps w / h.
 fn size_fields(ui: &mut egui::Ui, w: &mut usize, h: &mut usize, ratio: Option<f32>) {
     egui::Grid::new("size")
@@ -1298,14 +1349,12 @@ fn size_fields(ui: &mut egui::Ui, w: &mut usize, h: &mut usize, ratio: Option<f3
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
             ui.label("Width");
-            let wc = ui
-                .add(egui::DragValue::new(w).range(1..=16384).suffix(" px"))
-                .changed();
+            let field = ui.add(egui::DragValue::new(w).range(1..=16384).suffix(" px"));
+            let wc = wheel(ui, field, w, 1..=16384).changed();
             ui.end_row();
             ui.label("Height");
-            let hc = ui
-                .add(egui::DragValue::new(h).range(1..=16384).suffix(" px"))
-                .changed();
+            let field = ui.add(egui::DragValue::new(h).range(1..=16384).suffix(" px"));
+            let hc = wheel(ui, field, h, 1..=16384).changed();
             ui.end_row();
             if let Some(r) = ratio {
                 if wc {
@@ -1602,6 +1651,57 @@ mod tests {
             Picture::new(30, 20, [9, 8, 7, 255])
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_wheel_steps_a_number_field_within_its_range() {
+        let ctx = egui::Context::default();
+        let mut value = 5_usize;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, value: &mut usize| {
+            time += 0.05;
+            let input = egui::RawInput {
+                events,
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(300.0, 100.0))),
+                ..Default::default()
+            };
+            let mut field = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.add(egui::DragValue::new(value).range(1..=6));
+                field = Some(wheel(ui, r, value, 1..=6));
+            });
+            out.textures_delta.clear();
+            field.unwrap()
+        };
+        let notch = |y: f32, unit| Event::MouseWheel {
+            unit,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
+        let at = frame(vec![], &mut value).rect.center();
+        assert!(!frame(vec![notch(1.0, egui::MouseWheelUnit::Line)], &mut value).changed());
+        assert_eq!(value, 5, "not hovered: nothing");
+        frame(vec![Event::PointerMoved(at)], &mut value);
+        frame(vec![notch(1.0, egui::MouseWheelUnit::Line)], &mut value);
+        assert_eq!(value, 6, "up for more");
+        assert!(!frame(vec![notch(1.0, egui::MouseWheelUnit::Line)], &mut value).changed());
+        assert_eq!(value, 6, "kept in range");
+        frame(vec![notch(-2.0, egui::MouseWheelUnit::Line)], &mut value);
+        assert_eq!(value, 4, "down for less, a step per notch");
+        let speed = ctx.options(|o| o.input_options.line_scroll_speed);
+        frame(
+            vec![notch(-0.6 * speed, egui::MouseWheelUnit::Point)],
+            &mut value,
+        );
+        assert_eq!(value, 4, "part of a line: not yet");
+        frame(
+            vec![notch(-0.6 * speed, egui::MouseWheelUnit::Point)],
+            &mut value,
+        );
+        assert_eq!(value, 3, "the parts add up");
     }
 
     #[test]

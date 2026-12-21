@@ -8,7 +8,7 @@ use crate::history::Edit;
 use crate::picture::{Area, Picture, Rgba, erase, over};
 
 /// How much of a pixel an edge covers: smooth (anti-aliased), or all or nothing.
-fn edge(cover: f32, smooth: bool) -> f32 {
+pub fn edge(cover: f32, smooth: bool) -> f32 {
     match smooth {
         true => cover.clamp(0.0, 1.0),
         false if cover >= 0.5 => 1.0,

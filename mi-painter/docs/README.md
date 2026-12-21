@@ -26,7 +26,7 @@ complicated.
     on X11, `mi_kit::wayland` on Wayland.
   - Save As adds `.png` to a name without a known extension. JPEG asks the quality (1–100,
     90 at first) and says that transparent parts become white. Saving uses `write_atomic`.
-- **Tools** (left strip; keys S P B E L R O F K):
+- **Tools** (left strip; keys S P B E L R O F K T):
   - Select: drag a rectangle; a click without dragging deselects (so do Esc and Ctrl+D).
     Shift+drag adds the rectangle to the selection, Alt+drag takes it away, also when
     starting inside the selection; the rectangle shows dashed while dragging and is
@@ -66,6 +66,14 @@ complicated.
   - Fill: the connected area of similar colour, with a tolerance (0–100 %, compared with
     premultiplied alpha, so every fully transparent pixel counts as the same colour).
   - Colour picker: sets the colour of the button clicked.
+  - Text (T): a click puts the top left of the text there; letters, Enter (a new line),
+    Backspace and pasted text go into it, and the tool keys don't switch tools meanwhile.
+    The desktop's sans-serif font (`fc-match sans-serif`, egui's own without fontconfig),
+    drawn with `ab_glyph` from the original pixels at each change, baselines on whole
+    pixels; touching letters take the most coverage, so they don't overlap darker. Size
+    (default 24 px, the line height), colour (of the button clicked, or picked meanwhile)
+    and smooth edges apply while typing. Esc, a click elsewhere, another tool, undo or
+    saving finish it: one undo step (none if empty). A dashed box and a caret show it.
   - Painting stays inside the selection, when there is one.
 - **Colours**: primary (left button) and secondary (right button) under the tools; a click
   opens egui's colour picker (alpha included) with a Hex field under it (`#RRGGBB`, `#RGB`,
@@ -122,6 +130,7 @@ mi-painter shows up under "Open with" for pictures. Releasing is covered in
 | `canvas.rs` | `Canvas`: the picture as 1024-pixel textures with partial uploads, zoom and scrolling, checkerboard, grid, selection outline, brush circle; pointer → `Input` in picture pixels |
 | `doc.rs` | `Doc`: the picture, history, selection and floating pixels; what each `Tool` does on press, drag and release |
 | `draw.rs` | Drawing: `Stroke` (brush, eraser), `pencil`, `line`, `rectangle`, `ellipse` (coverage functions, smooth or hard edges), `flood` |
+| `text.rs` | Text: the font, `lay_out` (letters, caret, box) and `draw` |
 | `history.rs` | `Edit` (the pixels a change touched, by 64×64 tile), `Patch` (tiles or the whole picture), `History` (undo, redo, saved state, 512 MB budget) |
 | `picture.rs` | `Picture` (RGBA, straight alpha), `Area`, `over` and `erase` blending, copy/paste, resize, canvas size, conversions for egui and `image` |
 | `selection.rs` | `Selection`: bounds, mask and outline; rectangle, inverted, moved, cut out of a picture |
@@ -153,17 +162,21 @@ From mi-kit: `portal` (file dialogs, with the image filter), `wayland` (dropped 
 
 Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 
-- `picture.rs`, `draw.rs`, `history.rs` and `doc.rs` have unit tests on small pictures
-  (blending, shapes as character grids, flood fill, undo of strokes, moves and crops).
+- `picture.rs`, `draw.rs`, `text.rs`, `history.rs` and `doc.rs` have unit tests on small
+  pictures (blending, shapes as character grids, flood fill, text layout and clipping, undo
+  of strokes, text, moves and crops).
 - `main.rs` tests run the whole app headless: dragging with the mouse paints under the
   pointer at any zoom (both buttons), saving writes the file and clears ●, quitting asks,
-  and a too-big paste grows the canvas.
+  and a too-big paste grows the canvas; typing takes the tool keys until Esc.
 - For visual checks, follow the self-screenshot recipe in mi-tasker's
   [docs](../../mi-tasker/docs/README.md#development).
 
 ## Known limitations
 
-- One layer; no flipping a selection, no text, no adjustments or effects yet (see TODO.md).
+- One layer; no flipping a selection, no adjustments or effects yet (see TODO.md).
+- Text: one font (no choice, no bold or italic, no fallback for letters it lacks, such as
+  emoji); typing only at the end (no caret moving or selecting); once done it's pixels, not
+  editable text; the box can't be dragged.
 - A resized or turned selection is resampled at each pointer move on the UI thread: smooth
   up to about a megapixel, slower beyond. Resizing changes width and height on their own
   (no keeping proportions).

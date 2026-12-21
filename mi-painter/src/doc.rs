@@ -8,6 +8,7 @@ use crate::draw::{self, ShapeFill, ShapeStyle, Stroke};
 use crate::history::{Edit, History, Patch};
 use crate::picture::{Area, CLEAR, Picture, Rgba};
 use crate::selection::Selection;
+use crate::text::{self, Laid, TextStyle};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -20,6 +21,7 @@ pub enum Tool {
     Ellipse,
     Fill,
     Picker,
+    Text,
 }
 
 /// The tool settings in the toolbar.
@@ -153,11 +155,22 @@ enum Gesture {
     },
 }
 
+/// Text being typed: drawn again from the original pixels at each change, one undo step
+/// when done.
+struct TextBox {
+    at: Pos2,
+    text: String,
+    style: TextStyle,
+    laid: Laid,
+    edit: Edit,
+}
+
 pub struct Doc {
     pub pic: Picture,
     pub path: Option<PathBuf>,
     pub history: History,
     selection: Option<Selection>,
+    text: Option<TextBox>,
     /// See `dragged`.
     dragged: Option<Area>,
     float: Option<Float>,
@@ -176,6 +189,7 @@ impl Doc {
             path,
             history: History::new_saved(),
             selection: None,
+            text: None,
             dragged: None,
             float: None,
             gesture: Gesture::None,
@@ -186,7 +200,9 @@ impl Doc {
 
     /// Unsaved changes, floating pixels included.
     pub fn is_dirty(&self) -> bool {
-        self.history.is_dirty() || self.float.as_ref().is_some_and(|f| !f.edit.is_empty())
+        self.history.is_dirty()
+            || self.float.as_ref().is_some_and(|f| !f.edit.is_empty())
+            || self.text.as_ref().is_some_and(|t| !t.text.is_empty())
     }
 
     /// The pixels changed since the last call.
@@ -234,8 +250,13 @@ impl Doc {
         x >= 0 && y >= 0 && sel.contains(x as usize, y as usize)
     }
 
-    /// Puts floating pixels down: one undo step.
+    /// Puts floating pixels and typed text down: one undo step each.
     pub fn commit(&mut self) {
+        if let Some(t) = self.text.take()
+            && !t.text.is_empty()
+        {
+            self.history.push(Patch::from(t.edit));
+        }
         if let Some(f) = self.float.take() {
             if !f.edit.is_empty() {
                 self.history.push(Patch::from(f.edit));
@@ -396,6 +417,22 @@ impl Doc {
             inside: colors[1],
         };
         self.gesture = match tool {
+            Tool::Text => {
+                let at = p.floor();
+                let style = TextStyle {
+                    size: opts.size,
+                    smooth: opts.smooth,
+                    color: colors[0],
+                };
+                self.text = Some(TextBox {
+                    at,
+                    text: String::new(),
+                    style,
+                    laid: text::lay_out("", at, style.size),
+                    edit: Edit::default(),
+                });
+                Gesture::None
+            }
             Tool::Select => {
                 if combine.is_none() {
                     self.selection = None;
@@ -577,6 +614,41 @@ impl Doc {
         }
     }
 
+    /// Whether text is being typed.
+    pub fn typing(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Types into the text box: letters, `\n` for a new line, `\u{8}` to delete the last
+    /// letter; and gives it `style`. Drawn again only when something changed.
+    pub fn type_text(&mut self, typed: &str, style: TextStyle) {
+        let Some(t) = &mut self.text else { return };
+        if typed.is_empty() && style == t.style {
+            return;
+        }
+        for c in typed.chars() {
+            match c {
+                '\u{8}' => _ = t.text.pop(),
+                c => t.text.push(c),
+            }
+        }
+        t.style = style;
+        t.laid = text::lay_out(&t.text, t.at, style.size);
+        let restored = t.edit.restore(&mut self.pic);
+        let drawn = text::draw(&mut self.pic, &mut t.edit, self.clip, &t.laid, style);
+        let edit = std::mem::take(&mut t.edit);
+        self.keep_selected(&edit, drawn);
+        if let Some(t) = &mut self.text {
+            t.edit = edit;
+        }
+        self.changed = self.changed.union(restored).union(drawn);
+    }
+
+    /// The text box (top left, bottom right) and the caret, in picture coordinates.
+    pub fn text_box(&self) -> Option<((Pos2, Pos2), [Pos2; 2])> {
+        self.text.as_ref().map(|t| (t.laid.bounds, t.laid.caret))
+    }
+
     /// The pixels from the one under `a` to the one under `b`, on the picture.
     fn cells(&self, a: Pos2, b: Pos2) -> Area {
         let (lo, hi) = draw::cells(a, b);
@@ -750,6 +822,67 @@ mod tests {
         d.release(pos2(5.5, 4.5));
         assert_eq!(d.pic.get(15, 8), WHITE, "the bigger rectangle is gone");
         assert_eq!((d.pic.get(5, 4), d.pic.get(1, 1)), (RED, RED));
+    }
+
+    #[test]
+    fn typed_text_follows_its_style_and_is_one_undo_step() {
+        let mut d = Doc::new(Picture::new(80, 60, WHITE), None);
+        let count = |d: &Doc, c: Rgba| {
+            let (w, h) = (d.pic.w, d.pic.h);
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| d.pic.get(x, y) == c)
+                .count()
+        };
+        let black = TextStyle {
+            size: 20.0,
+            smooth: false,
+            color: [0, 0, 0, 255],
+        };
+        let opts = Options {
+            size: 20.0,
+            smooth: false,
+            ..Options::default()
+        };
+        let press = |d: &mut Doc| {
+            d.press(
+                Tool::Text,
+                opts,
+                pos2(2.5, 2.5),
+                [black.color, WHITE],
+                Modifiers::NONE,
+            )
+        };
+        press(&mut d);
+        d.commit();
+        assert!(!d.is_dirty(), "nothing typed: no undo step");
+        press(&mut d);
+        d.type_text("Hi\nyo", black);
+        let two_lines = count(&d, black.color);
+        assert!(two_lines > 0 && d.is_dirty());
+        assert!(
+            d.text_box().unwrap().1[0].y > 20.0,
+            "the caret on the second line"
+        );
+        d.type_text("\u{8}\u{8}\u{8}", black);
+        let hi = count(&d, black.color);
+        assert!(hi > 0 && hi < two_lines, "back to one line");
+        d.type_text(
+            "",
+            TextStyle {
+                color: RED,
+                ..black
+            },
+        );
+        assert_eq!(
+            (count(&d, black.color), count(&d, RED)),
+            (0, hi),
+            "a new colour"
+        );
+        d.commit();
+        assert!(!d.typing());
+        d.undo();
+        assert_eq!(count(&d, WHITE), 80 * 60, "one step takes it all away");
     }
 
     #[test]

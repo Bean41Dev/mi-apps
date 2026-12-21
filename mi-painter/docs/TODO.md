@@ -20,7 +20,8 @@
 - [x] Paste as a new picture; Open Recent; the window remembers its size.
 - [x] Resizing and rotating a selection (the handle in its middle).
 - [ ] Flipping a selection; keeping proportions while resizing.
-- [ ] Text.
+- [x] Text (one font, typing at the end).
+- [ ] Text: a font choice, bold and italic, moving the caret, dragging the box.
 - [ ] Several pictures in tabs.
 - [ ] A history panel.
 - [ ] More formats: WebP, GIF (first frame) to open.

@@ -42,6 +42,8 @@ pub struct Overlay<'a> {
     pub handle: Option<Pos2>,
     /// The brush's diameter in picture pixels, shown as a circle at the pointer.
     pub brush: Option<f32>,
+    /// Text being typed: its box (top left, bottom right) and the caret.
+    pub text: Option<((Pos2, Pos2), [Pos2; 2])>,
     pub grid: bool,
     /// Over the picture (another one over the selection with the select tool).
     pub cursor: CursorIcon,
@@ -277,16 +279,27 @@ impl Canvas {
             }
 
             // Dashed black on white, along each edge between selected and other pixels.
-            let dragged = overlay.dragged.map(|d| {
-                let (x0, y0, x1, y1) = (d.x0 as f32, d.y0 as f32, d.x1 as f32, d.y1 as f32);
-                let corners = [pos2(x0, y0), pos2(x1, y0), pos2(x1, y1), pos2(x0, y1)];
+            let edges = |lo: Pos2, hi: Pos2| {
+                let corners = [lo, pos2(hi.x, lo.y), hi, pos2(lo.x, hi.y)];
                 [0, 1, 2, 3].map(|i| [corners[i], corners[(i + 1) % 4]])
+            };
+            let dragged = overlay.dragged.map(|d| {
+                edges(
+                    pos2(d.x0 as f32, d.y0 as f32),
+                    pos2(d.x1 as f32, d.y1 as f32),
+                )
             });
+            // A pixel of room around the letters.
+            let text = overlay
+                .text
+                .filter(|((lo, hi), _)| hi.x > lo.x)
+                .map(|((lo, hi), _)| edges(lo - vec2(1.0, 1.0), hi + vec2(1.0, 1.0)));
             let selected = overlay
                 .selection
                 .map(|(x, y, edges)| (x as f32, y as f32, edges));
             let dragged = dragged.as_ref().map(|e| (0.0, 0.0, &e[..]));
-            for (x, y, edges) in selected.into_iter().chain(dragged) {
+            let text_edges = text.as_ref().map(|e| (0.0, 0.0, &e[..]));
+            for (x, y, edges) in selected.into_iter().chain(dragged).chain(text_edges) {
                 for [a, b] in edges {
                     let a = to_screen(x + a.x, y + a.y);
                     let b = to_screen(x + b.x, y + b.y);
@@ -297,6 +310,14 @@ impl Canvas {
                     let dashes = egui::Shape::dashed_line(&[a, b], (1.0, Color32::BLACK), 4.0, 4.0);
                     painter.extend(dashes);
                 }
+            }
+
+            if let Some((_, [a, b])) = overlay.text {
+                let (a, b) = (to_screen(a.x, a.y), to_screen(b.x, b.y));
+                let x = painter.round_to_pixel_center(a.x);
+                let line = [pos2(x, a.y), pos2(x, b.y)];
+                painter.line_segment(line, Stroke::new(3.0, Color32::from_white_alpha(160)));
+                painter.line_segment(line, Stroke::new(1.0, Color32::BLACK));
             }
 
             if let Some(h) = overlay.handle {

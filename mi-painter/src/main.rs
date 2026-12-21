@@ -8,6 +8,7 @@ mod history;
 mod picture;
 mod selection;
 mod settings;
+mod text;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -160,7 +161,7 @@ const SHORTCUTS: [(Modifiers, Key, Command); 21] = [
 ];
 
 /// Single keys, only while nothing takes typing.
-const KEYS: [(Key, Command); 12] = [
+const KEYS: [(Key, Command); 13] = [
     (Key::S, Command::Tool(Tool::Select)),
     (Key::P, Command::Tool(Tool::Pencil)),
     (Key::B, Command::Tool(Tool::Brush)),
@@ -170,13 +171,14 @@ const KEYS: [(Key, Command); 12] = [
     (Key::O, Command::Tool(Tool::Ellipse)),
     (Key::F, Command::Tool(Tool::Fill)),
     (Key::K, Command::Tool(Tool::Picker)),
+    (Key::T, Command::Tool(Tool::Text)),
     (Key::X, Command::SwapColors),
     (Key::CloseBracket, Command::Bigger),
     (Key::OpenBracket, Command::Smaller),
 ];
 
 /// The tools in the tool strip: icon, name, key.
-const TOOLS: [(Tool, &str, &str, &str); 9] = [
+const TOOLS: [(Tool, &str, &str, &str); 10] = [
     (Tool::Select, icon::SELECTION, "Select", "S"),
     (Tool::Pencil, icon::PENCIL_SIMPLE, "Pencil", "P"),
     (Tool::Brush, icon::PAINT_BRUSH, "Brush", "B"),
@@ -186,6 +188,7 @@ const TOOLS: [(Tool, &str, &str, &str); 9] = [
     (Tool::Ellipse, icon::CIRCLE, "Ellipse", "O"),
     (Tool::Fill, icon::PAINT_BUCKET, "Fill", "F"),
     (Tool::Picker, icon::EYEDROPPER, "Colour picker", "K"),
+    (Tool::Text, icon::TEXT_T, "Text", "T"),
 ];
 
 /// The palette under the picture: left click picks the primary colour, right the secondary.
@@ -281,7 +284,7 @@ struct App {
     /// The tool options; `size` is the current tool's.
     opts: Options,
     /// Each tool's size, by `Tool as usize`, while another tool is chosen.
-    sizes: [f32; 9],
+    sizes: [f32; 10],
     /// Primary (left button) and secondary (right button).
     colors: [Rgba; 2],
     /// Their hex fields in the colour pickers, while typed in.
@@ -317,7 +320,10 @@ impl App {
             canvas: Canvas::new(),
             tool: Tool::Brush,
             opts: Options::default(),
-            sizes: [Options::default().size; 9],
+            sizes: std::array::from_fn(|i| match i == Tool::Text as usize {
+                true => 24.0,
+                false => Options::default().size,
+            }),
             colors: [[0, 0, 0, 255], WHITE],
             hex: Default::default(),
             button: PointerButton::Primary,
@@ -522,7 +528,7 @@ impl App {
     }
 
     fn set_tool(&mut self, tool: Tool) {
-        if tool != Tool::Select {
+        if tool != Tool::Select || self.doc.typing() {
             self.doc.commit();
         }
         self.sizes[self.tool as usize] = self.opts.size;
@@ -760,7 +766,7 @@ impl App {
         let o = &mut self.opts;
         let sized = matches!(
             self.tool,
-            Tool::Brush | Tool::Eraser | Tool::Line | Tool::Rectangle | Tool::Ellipse
+            Tool::Brush | Tool::Eraser | Tool::Line | Tool::Rectangle | Tool::Ellipse | Tool::Text
         );
         if sized {
             ui.label("Size");
@@ -808,6 +814,13 @@ impl App {
             }
             Tool::Picker => {
                 ui.weak("Click: primary colour; right-click: secondary");
+            }
+            Tool::Text => {
+                ui.separator();
+                ui.weak(match self.doc.typing() {
+                    true => "Enter: a new line; Esc or a click elsewhere: done",
+                    false => "Click where the text goes, then type",
+                });
             }
             Tool::Select => {
                 let invert = egui::Button::new("Invert selection");
@@ -1453,13 +1466,38 @@ impl eframe::App for App {
         if !modal {
             commands.extend(menu.or(toolbar).or(strip));
             let typing = ctx.memory(|m| m.focused().is_some());
+            // Text on the picture takes the keys a field would.
+            let text_box = !typing && self.doc.typing();
+            let mut typed = String::new();
+            let mut done_typing = false;
             ctx.input_mut(|i| {
                 for (mods, key, c) in SHORTCUTS {
+                    if text_box && mods == Modifiers::NONE {
+                        continue;
+                    }
                     if i.consume_shortcut(&KeyboardShortcut::new(mods, key)) {
                         commands.push(c);
                     }
                 }
-                if !typing {
+                if text_box {
+                    for e in &i.events {
+                        match e {
+                            egui::Event::Text(t) | egui::Event::Paste(t) => typed.push_str(t),
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            } => typed.push('\n'),
+                            egui::Event::Key {
+                                key: Key::Backspace,
+                                pressed: true,
+                                ..
+                            } => typed.push('\u{8}'),
+                            _ => {}
+                        }
+                    }
+                    done_typing = i.consume_key(Modifiers::NONE, Key::Escape);
+                } else if !typing {
                     for (key, c) in KEYS {
                         if i.consume_key(Modifiers::NONE, key) {
                             commands.push(c);
@@ -1489,9 +1527,19 @@ impl eframe::App for App {
                     false => self.paste(pic),
                 }
             }
+            if done_typing {
+                self.doc.commit();
+            }
             for c in commands {
                 self.run(&ctx, c);
             }
+            let i = usize::from(self.button == PointerButton::Secondary);
+            let style = text::TextStyle {
+                size: self.opts.size,
+                smooth: self.opts.smooth,
+                color: self.colors[i],
+            };
+            self.doc.type_text(&typed, style);
         }
 
         let changed = self.doc.take_changed();
@@ -1502,6 +1550,7 @@ impl eframe::App for App {
             dragged: self.doc.dragged(),
             handle: self.doc.handle().filter(|_| self.tool == Tool::Select),
             brush: matches!(self.tool, Tool::Brush | Tool::Eraser).then_some(self.opts.size),
+            text: self.doc.text_box(),
             grid: self.grid,
             cursor: match self.tool {
                 Tool::Select if on_handle && mods.shift => egui::CursorIcon::ResizeNwSe,
@@ -1513,6 +1562,7 @@ impl eframe::App for App {
                 {
                     egui::CursorIcon::Move
                 }
+                Tool::Text => egui::CursorIcon::Text,
                 _ => egui::CursorIcon::Crosshair,
             },
         };
@@ -1722,6 +1772,36 @@ mod tests {
         for c in [[255, 128, 0, 255], [1, 2, 3, 4]] {
             assert_eq!(parse_hex(&to_hex(c)), Some(c));
         }
+    }
+
+    #[test]
+    fn typing_on_the_picture_takes_the_tool_keys_until_esc() {
+        let mut app = app();
+        app.open_doc(Picture::new(200, 100, WHITE), None);
+        let mut f = Frames { time: 0.0 };
+        f.run(&mut app, vec![]);
+        f.run(&mut app, vec![]);
+        app.set_tool(Tool::Text);
+        assert_eq!(app.opts.size, 24.0, "text starts bigger");
+        let at = Pos2::new(10.0, 10.0);
+        f.drag(&mut app, PointerButton::Primary, at, at);
+        assert!(app.doc.typing());
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        f.run(&mut app, vec![key(Key::B), Event::Text("b".into())]);
+        assert_eq!(app.tool, Tool::Text, "B typed, not the brush");
+        assert!(app.doc.is_dirty(), "the letter is on the picture");
+        f.run(&mut app, vec![key(Key::Escape)]);
+        assert!(!app.doc.typing(), "Esc: done");
+        f.run(&mut app, vec![key(Key::B)]);
+        assert_eq!(app.tool, Tool::Brush, "the keys are tools again");
+        app.doc.undo();
+        assert!(!app.doc.is_dirty());
     }
 
     #[test]

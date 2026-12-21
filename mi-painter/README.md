@@ -6,8 +6,10 @@ a maze of menus.
 ## Features
 
 - **Tools**: select (rectangle), pencil (exact pixels), brush, eraser, line, rectangle,
-  ellipse, fill bucket and colour picker. Each has a key (B for brush, E for eraser…), shown
-  when you point at it.
+  ellipse, fill bucket, colour picker and text. Each has a key (B for brush, E for eraser…),
+  shown when you point at it.
+- **Text**: click where it goes and type, in your desktop's font; Enter starts a new line,
+  Esc or a click elsewhere finishes. Size, colour and smooth edges can change while typing.
 - **Two colours**: the left mouse button paints in the primary colour, the right one in the
   secondary. Pick them from the palette (left or right click) or the colour picker, which
   takes hex codes too; X swaps them. Half-transparent colours work everywhere.

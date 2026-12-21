@@ -26,7 +26,7 @@ complicated.
     on X11, `mi_kit::wayland` on Wayland.
   - Save As adds `.png` to a name without a known extension. JPEG asks the quality (1–100,
     90 at first) and says that transparent parts become white. Saving uses `write_atomic`.
-- **Tools** (left strip; keys S P B E L R O F K T):
+- **Tools** (left strip; keys S P T B E L R O F K):
   - Select: drag a rectangle; a click without dragging deselects (so do Esc and Ctrl+D).
     Shift+drag adds the rectangle to the selection, Alt+drag takes it away, also when
     starting inside the selection; the rectangle shows dashed while dragging and is

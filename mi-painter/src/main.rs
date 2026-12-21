@@ -181,6 +181,7 @@ const KEYS: [(Key, Command); 13] = [
 const TOOLS: [(Tool, &str, &str, &str); 10] = [
     (Tool::Select, icon::SELECTION, "Select", "S"),
     (Tool::Pencil, icon::PENCIL_SIMPLE, "Pencil", "P"),
+    (Tool::Text, icon::TEXT_T, "Text", "T"),
     (Tool::Brush, icon::PAINT_BRUSH, "Brush", "B"),
     (Tool::Eraser, icon::ERASER, "Eraser", "E"),
     (Tool::Line, icon::LINE_SEGMENT, "Line", "L"),
@@ -188,7 +189,6 @@ const TOOLS: [(Tool, &str, &str, &str); 10] = [
     (Tool::Ellipse, icon::CIRCLE, "Ellipse", "O"),
     (Tool::Fill, icon::PAINT_BUCKET, "Fill", "F"),
     (Tool::Picker, icon::EYEDROPPER, "Colour picker", "K"),
-    (Tool::Text, icon::TEXT_T, "Text", "T"),
 ];
 
 /// The palette under the picture: left click picks the primary colour, right the secondary.

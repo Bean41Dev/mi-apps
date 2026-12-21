@@ -4,6 +4,8 @@ User-visible changes to mi-painter. Versions are tagged `mi-painter-v<version>`.
 
 ## Unreleased
 
+## 0.2.0 (2026-12-21)
+
 ### Added
 
 - The mouse wheel over a number field (brush size, fill tolerance, rotate angle, JPEG

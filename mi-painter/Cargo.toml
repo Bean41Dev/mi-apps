@@ -1,6 +1,6 @@
 [package]
 name = "mi-painter"
-version = "0.1.0"
+version = "0.2.0"
 description = "A simple, native paint program for Linux: brush, shapes, fill, selections, PNG and JPEG"
 readme = "README.md"
 keywords = ["paint", "image-editor", "drawing", "linux", "egui"]

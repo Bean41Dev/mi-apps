@@ -278,7 +278,10 @@ struct App {
     doc: Doc,
     canvas: Canvas,
     tool: Tool,
+    /// The tool options; `size` is the current tool's.
     opts: Options,
+    /// Each tool's size, by `Tool as usize`, while another tool is chosen.
+    sizes: [f32; 9],
     /// Primary (left button) and secondary (right button).
     colors: [Rgba; 2],
     /// Their hex fields in the colour pickers, while typed in.
@@ -314,6 +317,7 @@ impl App {
             canvas: Canvas::new(),
             tool: Tool::Brush,
             opts: Options::default(),
+            sizes: [Options::default().size; 9],
             colors: [[0, 0, 0, 255], WHITE],
             hex: Default::default(),
             button: PointerButton::Primary,
@@ -521,6 +525,8 @@ impl App {
         if tool != Tool::Select {
             self.doc.commit();
         }
+        self.sizes[self.tool as usize] = self.opts.size;
+        self.opts.size = self.sizes[tool as usize];
         self.tool = tool;
     }
 
@@ -1716,6 +1722,21 @@ mod tests {
         for c in [[255, 128, 0, 255], [1, 2, 3, 4]] {
             assert_eq!(parse_hex(&to_hex(c)), Some(c));
         }
+    }
+
+    #[test]
+    fn each_tool_keeps_its_own_size() {
+        let mut app = app();
+        app.set_tool(Tool::Brush);
+        app.opts.size = 30.0;
+        app.set_tool(Tool::Line);
+        assert_eq!(app.opts.size, 4.0, "the line's own size");
+        app.run(&app.ctx.clone(), Command::Bigger);
+        app.set_tool(Tool::Select);
+        app.set_tool(Tool::Brush);
+        assert_eq!(app.opts.size, 30.0, "the brush's size came back");
+        app.set_tool(Tool::Line);
+        assert_eq!(app.opts.size, 5.0, "so did the line's");
     }
 
     #[test]

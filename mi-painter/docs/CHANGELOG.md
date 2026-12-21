@@ -13,6 +13,8 @@ User-visible changes to mi-painter. Versions are tagged `mi-painter-v<version>`.
 
 - The pointer over the picture is a plain cross; only the brush and eraser show a circle,
   their size.
+- Each tool keeps its own size: changing the brush no longer changes the line, shapes or
+  eraser.
 
 ## 0.1.0 (2026-12-19)
 

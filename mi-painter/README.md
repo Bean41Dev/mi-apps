@@ -9,7 +9,8 @@ a maze of menus.
   ellipse, fill bucket, colour picker and text. Each has a key (B for brush, E for eraser…),
   shown when you point at it.
 - **Text**: click where it goes and type, in your desktop's font; Enter starts a new line,
-  Esc or a click elsewhere finishes. Size, colour and smooth edges can change while typing.
+  Esc or a click elsewhere finishes. While typing, size, colour and smooth edges can change,
+  and the handle at the bottom right of the text moves it.
 - **Two colours**: the left mouse button paints in the primary colour, the right one in the
   secondary. Pick them from the palette (left or right click) or the colour picker, which
   takes hex codes too; X swaps them. Half-transparent colours work everywhere.

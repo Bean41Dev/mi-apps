@@ -73,7 +73,9 @@ complicated.
     pixels; touching letters take the most coverage, so they don't overlap darker. Size
     (default 24 px, the line height), colour (of the button clicked, or picked meanwhile)
     and smooth edges apply while typing. Esc, a click elsewhere, another tool, undo or
-    saving finish it: one undo step (none if empty). A dashed box and a caret show it.
+    saving finish it: one undo step (none if empty). A dashed box and a caret show it; the
+    round handle just off the box's bottom right corner drags the text by whole pixels
+    while typing (the same handle as a selection's, Move pointer over it).
   - Painting stays inside the selection, when there is one.
 - **Colours**: primary (left button) and secondary (right button) under the tools; a click
   opens egui's colour picker (alpha included) with a Hex field under it (`#RRGGBB`, `#RGB`,
@@ -176,7 +178,7 @@ Run the workspace checks from [AGENTS.md](../../AGENTS.md) after every change.
 - One layer; no flipping a selection, no adjustments or effects yet (see TODO.md).
 - Text: one font (no choice, no bold or italic, no fallback for letters it lacks, such as
   emoji); typing only at the end (no caret moving or selecting); once done it's pixels, not
-  editable text; the box can't be dragged.
+  editable text.
 - A resized or turned selection is resampled at each pointer move on the UI thread: smooth
   up to about a megapixel, slower beyond. Resizing changes width and height on their own
   (no keeping proportions).

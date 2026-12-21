@@ -818,7 +818,7 @@ impl App {
             Tool::Text => {
                 ui.separator();
                 ui.weak(match self.doc.typing() {
-                    true => "Enter: a new line; Esc or a click elsewhere: done",
+                    true => "Enter: a new line; drag the handle to move it; Esc or a click elsewhere: done",
                     false => "Click where the text goes, then type",
                 });
             }
@@ -955,11 +955,24 @@ impl App {
         });
     }
 
-    /// Whether picture point `p` is on the selection's handle (a little bigger on screen than
-    /// drawn, to be easy to hit).
+    /// The handle shown, in picture coordinates: the selection's with the Select tool, or
+    /// the text's while typing, just off its box's bottom right corner.
+    fn handle(&self) -> Option<egui::Pos2> {
+        match self.tool {
+            Tool::Select => self.doc.handle(),
+            Tool::Text => {
+                let off = canvas::HANDLE * 0.7 / self.canvas.zoom;
+                self.doc.text_corner().map(|c| c + egui::vec2(off, off))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether picture point `p` is on the handle (a little bigger on screen than drawn, to be
+    /// easy to hit).
     fn on_handle(&self, p: egui::Pos2) -> bool {
         let reach = (canvas::HANDLE + 2.0) / self.canvas.zoom;
-        self.doc.handle().is_some_and(|h| h.distance(p) <= reach)
+        self.handle().is_some_and(|h| h.distance(p) <= reach)
     }
 
     /// Pointer input from the canvas to the document.
@@ -972,6 +985,8 @@ impl App {
                     let colors = [self.colors[i], self.colors[1 - i]];
                     if self.tool == Tool::Select && self.on_handle(p) {
                         self.doc.press_handle(p, modifiers, self.canvas.zoom);
+                    } else if self.tool == Tool::Text && self.on_handle(p) {
+                        self.doc.press_text_handle(p);
                     } else if let Some(c) =
                         self.doc.press(self.tool, self.opts, p, colors, modifiers)
                     {
@@ -1548,7 +1563,7 @@ impl eframe::App for App {
         let overlay = Overlay {
             selection: self.doc.outline(),
             dragged: self.doc.dragged(),
-            handle: self.doc.handle().filter(|_| self.tool == Tool::Select),
+            handle: self.handle(),
             brush: matches!(self.tool, Tool::Brush | Tool::Eraser).then_some(self.opts.size),
             text: self.doc.text_box(),
             grid: self.grid,
@@ -1562,6 +1577,7 @@ impl eframe::App for App {
                 {
                     egui::CursorIcon::Move
                 }
+                Tool::Text if on_handle => egui::CursorIcon::Move,
                 Tool::Text => egui::CursorIcon::Text,
                 _ => egui::CursorIcon::Crosshair,
             },
@@ -1796,6 +1812,17 @@ mod tests {
         f.run(&mut app, vec![key(Key::B), Event::Text("b".into())]);
         assert_eq!(app.tool, Tool::Text, "B typed, not the brush");
         assert!(app.doc.is_dirty(), "the letter is on the picture");
+        let top_left = app.doc.text_box().unwrap().0.0;
+        let h = app.handle().unwrap();
+        f.drag(
+            &mut app,
+            PointerButton::Primary,
+            h,
+            h + egui::vec2(30.0, 20.0),
+        );
+        assert!(app.doc.typing(), "the handle moves the text, not a new one");
+        let moved = app.doc.text_box().unwrap().0.0;
+        assert_eq!(moved - top_left, egui::vec2(30.0, 20.0));
         f.run(&mut app, vec![key(Key::Escape)]);
         assert!(!app.doc.typing(), "Esc: done");
         f.run(&mut app, vec![key(Key::B)]);

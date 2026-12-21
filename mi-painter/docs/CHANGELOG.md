@@ -9,7 +9,8 @@ User-visible changes to mi-painter. Versions are tagged `mi-painter-v<version>`.
 - The mouse wheel over a number field (brush size, fill tolerance, rotate angle, JPEG
   quality, picture and canvas size) turns it up or down, one step per notch.
 - Text tool (T): click and type in your desktop's font, with Enter for new lines; size,
-  colour and smooth edges can change while typing.
+  colour and smooth edges can change while typing, and the handle at the bottom right
+  moves it.
 
 ### Changed
 

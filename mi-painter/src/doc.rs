@@ -138,6 +138,8 @@ enum Gesture {
     },
     /// Dragging the floating pixels; where the pointer and they were at the press.
     Moving(Pos2, (isize, isize)),
+    /// Dragging the text being typed by its handle; where the pointer and its top left were.
+    MovingText(Pos2, Pos2),
     /// Shift+drag on the handle: the size at the press grows by twice the drag, around
     /// `center`, so the edges follow the pointer.
     Resizing {
@@ -525,6 +527,13 @@ impl Doc {
                 let d = p - *from;
                 self.place(*x + d.x.round() as isize, *y + d.y.round() as isize);
             }
+            Gesture::MovingText(from, at) => {
+                let to = *at + (p - *from).round();
+                if let Some(t) = self.text.as_mut().filter(|t| t.at != to) {
+                    t.at = to;
+                    self.redraw_text();
+                }
+            }
             Gesture::Resizing { from, size, center } => {
                 let d = p - *from;
                 let grown = |v: usize, by: f32| (v as f32 + 2.0 * by).round().max(1.0) as usize;
@@ -633,9 +642,15 @@ impl Doc {
             }
         }
         t.style = style;
-        t.laid = text::lay_out(&t.text, t.at, style.size);
+        self.redraw_text();
+    }
+
+    /// Lays the text out again and draws it from the original pixels.
+    fn redraw_text(&mut self) {
+        let Some(t) = &mut self.text else { return };
+        t.laid = text::lay_out(&t.text, t.at, t.style.size);
         let restored = t.edit.restore(&mut self.pic);
-        let drawn = text::draw(&mut self.pic, &mut t.edit, self.clip, &t.laid, style);
+        let drawn = text::draw(&mut self.pic, &mut t.edit, self.clip, &t.laid, t.style);
         let edit = std::mem::take(&mut t.edit);
         self.keep_selected(&edit, drawn);
         if let Some(t) = &mut self.text {
@@ -647,6 +662,20 @@ impl Doc {
     /// The text box (top left, bottom right) and the caret, in picture coordinates.
     pub fn text_box(&self) -> Option<((Pos2, Pos2), [Pos2; 2])> {
         self.text.as_ref().map(|t| (t.laid.bounds, t.laid.caret))
+    }
+
+    /// The bottom right corner of the box drawn around the text (a pixel off the letters).
+    pub fn text_corner(&self) -> Option<Pos2> {
+        self.text
+            .as_ref()
+            .map(|t| t.laid.bounds.1 + eframe::egui::vec2(1.0, 1.0))
+    }
+
+    /// A press on the text's handle: dragging moves the text.
+    pub fn press_text_handle(&mut self, p: Pos2) {
+        if let Some(t) = &self.text {
+            self.gesture = Gesture::MovingText(p, t.at);
+        }
     }
 
     /// The pixels from the one under `a` to the one under `b`, on the picture.
@@ -879,6 +908,27 @@ mod tests {
             (0, hi),
             "a new colour"
         );
+        let inked = |d: &Doc| {
+            let (w, h) = (d.pic.w, d.pic.h);
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| d.pic.get(x, y) == RED)
+                .fold((usize::MAX, usize::MAX), |(x0, y0), (x, y)| {
+                    (x0.min(x), y0.min(y))
+                })
+        };
+        let before = inked(&d);
+        let corner = d.text_corner().unwrap();
+        d.press_text_handle(corner);
+        d.drag(corner + eframe::egui::vec2(10.3, 4.8), false);
+        d.release(corner + eframe::egui::vec2(10.3, 4.8));
+        assert!(d.typing(), "still typing after the move");
+        assert_eq!(
+            inked(&d),
+            (before.0 + 10, before.1 + 5),
+            "moved by whole pixels"
+        );
+        assert_eq!(count(&d, RED), hi, "nothing left behind");
         d.commit();
         assert!(!d.typing());
         d.undo();

@@ -21,7 +21,7 @@
 - [x] Resizing and rotating a selection (the handle in its middle).
 - [ ] Flipping a selection; keeping proportions while resizing.
 - [x] Text (one font, typing at the end).
-- [ ] Text: a font choice, bold and italic, moving the caret, dragging the box.
+- [ ] Text: a font choice, bold and italic, moving the caret.
 - [ ] Several pictures in tabs.
 - [ ] A history panel.
 - [ ] More formats: WebP, GIF (first frame) to open.
